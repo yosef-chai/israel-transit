@@ -19,7 +19,6 @@ from homeassistant.data_entry_flow import (
 )
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import async_capture_events
 
 from custom_components.israel_transit.api import IsraelTransitError, RouteInfo
 from custom_components.israel_transit.const import (
@@ -35,7 +34,7 @@ from custom_components.israel_transit.const import (
     SUBENTRY_TYPE_STOP,
 )
 
-from .common import MockConfigEntry
+from .common import MockConfigEntry, async_capture_events
 from .conftest import DANKAL, STOP, stop_device, stop_subentry
 
 RAIL_ROUTE = RouteInfo(

@@ -9,6 +9,7 @@ from __future__ import annotations
 try:
     from pytest_homeassistant.common import (
         MockConfigEntry,
+        async_capture_events,
         async_fire_time_changed,
         async_mock_service,
     )
@@ -16,6 +17,7 @@ try:
 except ImportError:
     from pytest_homeassistant_custom_component.common import (
         MockConfigEntry,
+        async_capture_events,
         async_fire_time_changed,
         async_mock_service,
     )
@@ -24,6 +26,7 @@ except ImportError:
 __all__ = [
     "MockConfigEntry",
     "WebSocketGenerator",
+    "async_capture_events",
     "async_fire_time_changed",
     "async_mock_service",
 ]
