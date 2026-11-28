@@ -48,6 +48,9 @@ async def async_setup_entry(
     """Set up each stop's sensors against the subentry that owns them."""
     registry = er.async_get(hass)
     for subentry_id, coordinator in entry.runtime_data.items():
+        # נמחקה בזמן הטעינה. HA דוחה ישויות שלה, והדחייה מפילה גם את שאר התחנות.
+        if subentry_id not in entry.subentries:
+            continue
         lines: list[str | None] = [
             None,
             *coordinator.subentry.data.get(CONF_LINES, []),

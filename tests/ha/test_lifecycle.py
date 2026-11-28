@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import struct
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
@@ -648,6 +650,78 @@ async def test_deleting_a_stops_device_deletes_only_that_stop(
     assert {sub.unique_id for sub in entry.subentries.values()} == {"21023", "26544"}
     assert _stops_with_entities(hass, entry) == {"21023", "26544"}
     assert stop_device(hass, "20092") is None
+
+
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [("remove", {"26544"}), ("add", {"20092", "26544", "35962"})],
+)
+async def test_a_change_made_during_a_reload_is_not_lost(
+    hass: HomeAssistant,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+    mock_card_registration: None,
+    change: str,
+    left: set[str],
+) -> None:
+    """שתי תחנות שנמחקות ברצף, או תחנה שנוספת באמצע טעינה.
+
+    הטעינה מחכה לרשת אחרי שכבר קבעה את רשימת התחנות. תחנה שנמחקה בינתיים הפילה
+    את כל הרשומה, ותחנה שנוספה לא הוקמה עד הטעינה הבאה.
+    """
+    entry = _three_stops()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    ids = {sub.unique_id: sub_id for sub_id, sub in entry.subentries.items()}
+
+    asked, release = asyncio.Event(), asyncio.Event()
+
+    async def arrivals(_code: int) -> tuple[Stop, list[Arrival]]:
+        asked.set()
+        await release.wait()
+        return (STOP, [make_arrival(3)])
+
+    mock_curlbus.arrivals = AsyncMock(side_effect=arrivals)
+    hass.config_entries.async_remove_subentry(entry, ids["21023"])
+    await asyncio.wait_for(asked.wait(), 5)
+    if change == "remove":
+        hass.config_entries.async_remove_subentry(entry, ids["20092"])
+    else:
+        hass.config_entries.async_add_subentry(
+            entry, ConfigSubentry(**stop_subentry(35962))
+        )
+    release.set()
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert _stops_with_entities(hass, entry) == left
+    assert {c.stop_code for c in entry.runtime_data.values()} == {int(c) for c in left}
+
+
+async def test_a_stop_removed_during_the_first_setup_does_not_fail_it(
+    hass: HomeAssistant,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+    mock_card_registration: None,
+) -> None:
+    entry = _three_stops()
+    entry.add_to_hass(hass)
+    ids = {sub.unique_id: sub_id for sub_id, sub in entry.subentries.items()}
+
+    async def arrivals(_code: int) -> tuple[Stop, list[Arrival]]:
+        if ids["20092"] in entry.subentries:
+            hass.config_entries.async_remove_subentry(entry, ids["20092"])
+        return (STOP, [make_arrival(3)])
+
+    mock_curlbus.arrivals = AsyncMock(side_effect=arrivals)
+    # הערך המוחזר לא נבדק: הטעינה השנייה כבר רצה כשהראשונה חוזרת.
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert _stops_with_entities(hass, entry) == {"21023", "26544"}
+    assert {c.stop_code for c in entry.runtime_data.values()} == {21023, 26544}
 
 
 async def test_deleting_a_stops_device_from_the_ui_succeeds(

@@ -152,6 +152,10 @@ async def async_setup_entry(
     clients: Clients = hass.data[DOMAIN][DATA_CLIENTS]
     coordinators: dict[str, IsraelTransitCoordinator] = {}
 
+    # לפני הכול: הטעינה מחכה לרשת, ושינוי בתחנות שקורה בינתיים צריך טעינה נוספת.
+    # היא מחכה ל-setup_lock ולכן רצה אחרי זו.
+    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_STOP:
             continue
@@ -175,11 +179,8 @@ async def async_setup_entry(
 
     entry.runtime_data = coordinators
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-    # Here and not in the update listener: Home Assistant only calls that
-    # listener while the entry is loaded, so a stop added during the reload
-    # for the one before it never reached it, and waited a day for its
-    # timetable. Every stop the entry sets up passes through here.
+    # Every stop the entry sets up passes through here, so a new one gets its
+    # timetable now rather than at the next daily check.
     _async_index_check(hass)
     return True
 
