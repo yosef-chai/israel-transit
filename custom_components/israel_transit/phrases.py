@@ -40,6 +40,7 @@ _TEXT: Final = {
         "now": "בעוד פחות מדקה",
         "at": "ב-{clock}",
         "live": "זמן אמת",
+        "estimated": "משוער לפי מיקום האוטובוס",
         "scheduled": "לפי לוח הזמנים",
         "late": "איחור של {n} דק׳",
         "early": "הקדמה של {n} דק׳",
@@ -68,6 +69,7 @@ _TEXT: Final = {
         "now": "in under a minute",
         "at": "at {clock}",
         "live": "live",
+        "estimated": "estimated from the bus position",
         "scheduled": "timetable",
         "late": "{n} min late",
         "early": "{n} min early",
@@ -147,7 +149,14 @@ def _row(arrival: Arrival, lang: str, now: datetime) -> str:
         if minutes > 59
         else _t(lang, "in", n=minutes, clock=clock(arrival.eta))
     )
-    notes = [_t(lang, "live" if arrival.is_realtime else "scheduled")]
+    kind = (
+        "estimated"
+        if arrival.estimated
+        else "live"
+        if arrival.is_realtime
+        else "scheduled"
+    )
+    notes = [_t(lang, kind)]
     if (delay := arrival.delay_minutes) is not None:
         notes.append(
             _t(lang, "on_time")
@@ -206,7 +215,7 @@ def board_summary(
                 when=when(following.eta, now, lang),
             )
         )
-    if data.realtime_error:
+    if not data.has_realtime:
         parts.append(_t(lang, "no_realtime"))
     return " ".join(parts)
 

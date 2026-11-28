@@ -62,6 +62,7 @@ def _compact(row: dict[str, Any]) -> dict[str, Any]:
         "destination",
         "minutes",
         "is_realtime",
+        "estimated",
         "delay_minutes",
         "cancelled",
         "platform",

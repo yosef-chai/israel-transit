@@ -99,7 +99,7 @@ class IsRealtimeAvailableCondition(_StopCondition):
 
     @override
     def _async_check(self, **kwargs: Unpack[ConditionCheckParams]) -> bool:
-        return any(board.realtime_error is None for board in self._boards())
+        return any(board.has_realtime for board in self._boards())
 
 
 CONDITIONS: dict[str, type[Condition]] = {

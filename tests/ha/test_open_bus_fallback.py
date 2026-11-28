@@ -7,13 +7,16 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import condition as condition_helper
 from homeassistant.util import dt as dt_util
 
 from custom_components.israel_transit.api import Arrival, IsraelTransitError
+from custom_components.israel_transit.const import DOMAIN
 from custom_components.israel_transit.estimate import Profile, Vehicle
 from custom_components.israel_transit.open_bus import Snapshot
 
 from .common import MockConfigEntry
+from .conftest import stop_device
 
 TRIP = 7
 
@@ -97,6 +100,45 @@ async def test_a_failed_curlbus_is_filled_in_from_vehicle_positions(
     # 5 דק' איחור אחרי 10 דק' נסיעה, והקטע שנשאר ארוך פי 1.3 (התקרה).
     assert arrival["delay_minutes"] == 8
     assert arrival["vehicle_ref"] == "7733"
+
+
+async def test_automations_and_assist_treat_the_estimate_as_live(
+    hass: HomeAssistant,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+    mock_open_bus: AsyncMock,
+    mock_card_registration: None,
+    config_entry: MockConfigEntry,
+) -> None:
+    row = _planned()
+    mock_curlbus.arrivals.side_effect = IsraelTransitError("curlbus HTTP 500")
+    mock_index.async_departures.return_value = [row]
+    mock_index.async_trip_profiles = AsyncMock(return_value={TRIP: _profile()})
+    mock_open_bus.async_snapshot.side_effect = None
+    mock_open_bus.async_snapshot.return_value = _snapshot(row, _bus(row))
+    await _setup(hass, config_entry)
+
+    device = stop_device(hass, "21023")
+    assert device is not None
+    config = await condition_helper.async_validate_condition_config(
+        hass,
+        {
+            "condition": f"{DOMAIN}.is_realtime_available",
+            "target": {"device_id": [device.id]},
+            "options": {},
+        },
+    )
+    assert (await condition_helper.async_from_config(hass, config))(hass)
+
+    answer = await hass.services.async_call(
+        DOMAIN,
+        "get_arrivals",
+        {"stop_code": 21023},
+        blocking=True,
+        return_response=True,
+    )
+    assert "estimated from the bus position" in answer["summary"]
+    assert "unavailable" not in answer["summary"]
 
 
 async def test_a_working_curlbus_never_asks_open_bus(

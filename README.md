@@ -87,7 +87,7 @@
 | `sensor.<stop>_leave_by` | מתי לצאת מהבית (timestamp) כדי להספיק את הנסיעה הבאה שעוד אפשר להגיע אליה. רק כשהוגדר זמן הליכה. |
 | `sensor.<stop>_line_<line>_leave_by` | אותו דבר, לקו במעקב. |
 
-לחיישני ההגעה יש המאפיינים `is_realtime` (זמן חי או מלוח הזמנים), `scheduled` (השעה המתוכננת, כשהנסיעה זוהתה), `delay_minutes` (‏0 הוא בזמן, ריק הוא לא ידוע), `platform` ו-`train_number`. לחיישן `arrivals` יש גם `updated_at`, מתי התקבל העדכון האחרון. כשאין שום נסיעה בשעות הקרובות, לחיישן ההגעה של התחנה ולחיישן `arrivals` יש `next_service`: מתי השירות חוזר לפי לוח הזמנים.
+לחיישני ההגעה יש המאפיינים `is_realtime` (זמן חי או מלוח הזמנים), `estimated` (זמן חי שהוערך ממיקום האוטובוס כי curlbus לא ענה), `scheduled` (השעה המתוכננת, כשהנסיעה זוהתה), `delay_minutes` (‏0 הוא בזמן, ריק הוא לא ידוע), `platform` ו-`train_number`. לחיישן `arrivals` יש גם `updated_at`, מתי התקבל העדכון האחרון, ו-`realtime_source`: ‏`curlbus`, ‏`open_bus` או ריק כשאין זמן אמת. כשאין שום נסיעה בשעות הקרובות, לחיישן ההגעה של התחנה ולחיישן `arrivals` יש `next_service`: מתי השירות חוזר לפי לוח הזמנים.
 
 חיישן "לצאת עד" הוא חותמת זמן, ולכן עובד עם טריגר הזמן הרגיל של Home Assistant, כולל היסט:
 
@@ -277,14 +277,14 @@ triggers:
 
 </div>
 
-בכל הטריגרים זמינים המשתנים `trigger.stop_code`, ‏`trigger.line`, ‏`trigger.line_ref`, ‏`trigger.destination`, ‏`trigger.operator`, ‏`trigger.eta`, ‏`trigger.minutes`, ‏`trigger.is_realtime`, ‏`trigger.vehicle_ref`, ‏`trigger.platform`, ‏`trigger.delay_minutes`, ‏`trigger.scheduled`, ‏`trigger.train_number`, ‏`trigger.walk_minutes`, ‏`trigger.leave_at` ו-`trigger.leave_minutes`. ‏`trigger.minutes` הוא מספר הדקות מרגע ההפעלה עד ההגעה, ו-`trigger.leave_minutes` עד שצריך לצאת מהבית, כך שטריגר שהופעל באיחור מראה כמה זמן באמת נשאר.
+בכל הטריגרים זמינים המשתנים `trigger.stop_code`, ‏`trigger.line`, ‏`trigger.line_ref`, ‏`trigger.destination`, ‏`trigger.operator`, ‏`trigger.eta`, ‏`trigger.minutes`, ‏`trigger.is_realtime`, ‏`trigger.estimated`, ‏`trigger.vehicle_ref`, ‏`trigger.platform`, ‏`trigger.delay_minutes`, ‏`trigger.scheduled`, ‏`trigger.train_number`, ‏`trigger.walk_minutes`, ‏`trigger.leave_at` ו-`trigger.leave_minutes`. ‏`trigger.minutes` הוא מספר הדקות מרגע ההפעלה עד ההגעה, ו-`trigger.leave_minutes` עד שצריך לצאת מהבית, כך שטריגר שהופעל באיחור מראה כמה זמן באמת נשאר.
 
 ### תנאים
 
 | תנאי | מתקיים כש |
 | --- | --- |
 | `israel_transit.is_arriving_within` | רכב (של `line`, או של כל קו) מגיע בתוך `minutes` דקות. |
-| `israel_transit.is_realtime_available` | לתחנה יש עכשיו זמן אמת. |
+| `israel_transit.is_realtime_available` | לתחנה יש עכשיו זמן אמת, כולל זמן משוער מ-open-bus. |
 
 אם בוחרים כמה תחנות, מספיק שאחת מהן מקיימת את התנאי. תחנה שעדיין אין לה נתונים לא מקיימת אותו.
 
@@ -313,7 +313,7 @@ conditions:
 | `israel_transit.notify_arrival` | התראה אחת לטלפון כשהרכב הבא של `line` נמצא `minutes` דקות או `stops` תחנות מהתחנה. |
 | `israel_transit.cancel_arrival_alert` | מבטלת התראה שנקבעה לאותה תחנה, קו ונמענים. |
 
-כל הגעה ש-`get_arrivals` מחזירה כוללת `line_name`, ‏`line_ref`, ‏`eta`, ‏`minutes`, ‏`is_realtime`, ‏`destination`, ‏`operator`, ‏`route_type`, ‏`platform`, ‏`delay_minutes`, ‏`scheduled`, ‏`cancelled`, ‏`train_number` ו-`leave_minutes` (דקות עד שצריך לצאת, שלילי כשכבר מאוחר מדי), ובזמן אמת גם `vehicle_lat`, ‏`vehicle_lon` ו-`departed`. נסיעות שבוטלו מופיעות עם `cancelled: true`, ואפשר לסנן אותן בתבנית. בתשובה יש גם `summary`, משפט מוכן להקראה על כל הלוח, `walk_minutes`, ו-`next_service` כשאין נסיעות בשעות הקרובות.
+כל הגעה ש-`get_arrivals` מחזירה כוללת `line_name`, ‏`line_ref`, ‏`eta`, ‏`minutes`, ‏`is_realtime`, ‏`estimated`, ‏`destination`, ‏`operator`, ‏`route_type`, ‏`platform`, ‏`delay_minutes`, ‏`scheduled`, ‏`cancelled`, ‏`train_number` ו-`leave_minutes` (דקות עד שצריך לצאת, שלילי כשכבר מאוחר מדי), ובזמן אמת גם `vehicle_lat`, ‏`vehicle_lon` ו-`departed`. נסיעות שבוטלו מופיעות עם `cancelled: true`, ואפשר לסנן אותן בתבנית. בתשובה יש גם `summary`, משפט מוכן להקראה על כל הלוח, `walk_minutes`, ו-`next_service` כשאין נסיעות בשעות הקרובות.
 
 `notify_arrival` יורה פעם אחת, לרכב הראשון של הקו שמגיע לסף אחרי שההתראה נקבעה. רכב שכבר קרוב יותר ברגע הקביעה לא נספר. `stops` צריך מיקום חי של הרכב. בלעדיו קובעות הדקות, שברירת המחדל שלהן 5, או 1 כשנבחר `stops`. בלי `notify_entity_id` ההתראה נשלחת לטלפונים של המשתמש שקבע אותה, דרך `notify.send_message`. היא תקפה עד שעתיים, ולא שורדת הפעלה מחדש. בכל התראה נשלח גם האירוע `israel_transit_arrival_alert` עם `stop_code`, ‏`line`, ‏`eta`, ‏`stops_away`, ‏`title` ו-`message`, כך שאפשר להפעיל ממנו גם רמקול או נורה.
 

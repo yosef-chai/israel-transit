@@ -290,6 +290,7 @@ class _StopRunner:
                     0, round((leave_at - moment).total_seconds() / 60)
                 ),
                 "is_realtime": a.is_realtime,
+                "estimated": a.estimated,
                 "vehicle_ref": a.vehicle_ref,
                 "platform": a.platform,
                 "delay_minutes": a.delay_minutes,

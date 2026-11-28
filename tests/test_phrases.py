@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from conftest import PACKAGE
@@ -46,6 +47,28 @@ def test_a_row_says_line_destination_minutes_and_delay() -> None:
     row = phrases._row(_arrival(4, delay_minutes=2), "he", FRIDAY_EVENING)
 
     assert row == "קו 18 לכיוון תל אביב בעוד 4 דק׳ (18:04), זמן אמת, איחור של 2 דק׳"
+
+
+def test_an_estimated_row_is_not_called_live() -> None:
+    row = phrases._row(
+        _arrival(4, delay_minutes=2, estimated=True), "he", FRIDAY_EVENING
+    )
+    assert row.endswith("בעוד 4 דק׳ (18:04), משוער לפי מיקום האוטובוס, איחור של 2 דק׳")
+
+
+@pytest.mark.parametrize(("has_realtime", "warned"), [(True, False), (False, True)])
+def test_the_summary_warns_only_when_nothing_is_live(
+    has_realtime: bool, warned: bool
+) -> None:
+    """curlbus נכשל אבל open-bus ענה: זה עדיין זמן אמת, בלי אזהרה."""
+    data = SimpleNamespace(
+        stop=SimpleNamespace(name="הקוממיות"),
+        next_service=None,
+        has_realtime=has_realtime,
+        realtime_error="curlbus HTTP 500",
+    )
+    text = phrases.board_summary(data, [_arrival(4)], "he", FRIDAY_EVENING)
+    assert ("זמן אמת לא זמין" in text) is warned
 
 
 def test_leave_hint_skips_a_vehicle_that_cannot_be_caught() -> None:

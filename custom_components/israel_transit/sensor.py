@@ -167,6 +167,7 @@ class NextArrivalSensor(IsraelTransitEntity):
             "destination": localized(arrival.destination, self._language) or None,
             "operator": localized(arrival.operator, self._language) or None,
             "is_realtime": arrival.is_realtime,
+            "estimated": arrival.estimated,
             "platform": arrival.platform,
             # 0 הוא "בזמן", None הוא "לא ידוע": עיכוב מדווח רק כשהנסיעה זוהתה.
             "delay_minutes": arrival.delay_minutes,
