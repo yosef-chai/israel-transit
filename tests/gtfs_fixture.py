@@ -6,7 +6,9 @@ build a real index rather than asserting against mocks.
 
 from __future__ import annotations
 
+import csv
 import zlib
+from io import StringIO
 from pathlib import Path
 
 # --- a miniature feed -------------------------------------------------------
@@ -95,6 +97,40 @@ MEMBERS = {
     "stop_times.txt": STOP_TIMES,
     "shapes.txt": SHAPES,
 }
+
+
+def naive_departures(
+    stop_times: str, trips: str = TRIPS, stops: str = STOPS
+) -> list[tuple[int, int, int, int]]:
+    """קורא נאיבי של הפיד: (קוד תחנה, קו, הגעה בשניות, רצף) לכל שורה תקינה."""
+    codes = {
+        row["stop_id"]: row["stop_code"] for row in csv.DictReader(StringIO(stops))
+    }
+    routes = {
+        row["trip_id"]: int(row["route_id"]) for row in csv.DictReader(StringIO(trips))
+    }
+    found = []
+    for row in csv.DictReader(StringIO(stop_times)):
+        hours, minutes, seconds = row["arrival_time"].split(":")
+        found.append(
+            (
+                int(codes[row["stop_id"]]),
+                routes[row["trip_id"]],
+                int(hours) * 3600 + int(minutes) * 60 + int(seconds),
+                int(row["stop_sequence"]),
+            )
+        )
+    return sorted(found)
+
+
+def zip_members(files: dict[str, Path]) -> dict[str, tuple[int, int, int]]:
+    """שם -> (גודל דחוס, גודל פרוס, CRC), כמו שמדריך ה-ZIP רושם."""
+    sizes = {}
+    for name, path in files.items():
+        blob = path.read_bytes()
+        raw = zlib.decompress(blob, -zlib.MAX_WBITS)
+        sizes[name] = (len(blob), len(raw), zlib.crc32(raw))
+    return sizes
 
 
 def write_feed(

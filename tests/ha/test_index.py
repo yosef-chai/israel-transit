@@ -9,16 +9,22 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+import zlib
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from gtfs_fixture import write_feed
+from gtfs_fixture import MEMBERS as FEED
+from gtfs_fixture import write_feed, zip_members
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
+from legacy_fixture import write_legacy
 
 from custom_components.israel_transit import gtfs
+from custom_components.israel_transit import index as gtfs_index
 from custom_components.israel_transit.const import (
     DOMAIN,
     GTFS_DB_FILENAME,
@@ -26,16 +32,79 @@ from custom_components.israel_transit.const import (
     ISSUE_INDEX_STALE,
 )
 from custom_components.israel_transit.gtfs import (
-    MEMBERS,
-    OPTIONAL_MEMBERS,
+    FeedChangedError,
+    FeedVersion,
     GtfsError,
     ZipMember,
     build_index,
-    stored_stop_codes,
 )
 from custom_components.israel_transit.index import GtfsIndex
 
 IL = timezone(timedelta(hours=3))
+INDEX = "custom_components.israel_transit.index"
+# הגרסה שהאינדקס של built_index נבנה ממנה.
+V1 = FeedVersion("v1", None, 1234)
+
+
+@pytest.fixture(autouse=True)
+def _own_config_dir(hass: HomeAssistant, tmp_path: Path) -> None:
+    """תיקיית ההגדרות של הטסטים משותפת, והאינדקס כאן אמיתי."""
+    hass.config.config_dir = str(tmp_path / "config")
+
+
+class FakeDownloader:
+    """השרת של משרד התחבורה, בלי רשת: פיד אמיתי מהדיסק, וספירת הורדות."""
+
+    def __init__(self, feed: dict[str, Path], etag: str) -> None:
+        self.feed = feed
+        self.version = FeedVersion(etag, None, 1234)
+        self.fetched: list[str] = []
+        self.before_fetch: Callable[[ZipMember], Any] | None = None
+
+    async def async_version(self) -> FeedVersion:
+        return self.version
+
+    async def async_members(self, version: FeedVersion) -> dict[str, ZipMember]:
+        return {
+            name: ZipMember(name, packed, size, 0, crc)
+            for name, (packed, size, crc) in zip_members(self.feed).items()
+        }
+
+    async def async_fetch_member(
+        self, member: ZipMember, target: Path, version: FeedVersion
+    ) -> int:
+        if self.before_fetch is not None:
+            await self.before_fetch(member)
+        self.fetched.append(member.name)
+        target.write_bytes(self.feed[member.name].read_bytes())
+        return member.compress_size
+
+
+def _serve(index: GtfsIndex, tmp_path: Path, etag: str = "v2", **members: Any) -> Any:
+    """מחבר לאינדקס שרת שמגיש את הפיד הקטן."""
+    folder = tmp_path / f"feed-{etag}"
+    folder.mkdir(exist_ok=True)
+    feed = write_feed(folder, {f"{k}.txt": v for k, v in members.items()})
+    index._downloader = FakeDownloader(feed, etag)  # type: ignore[assignment]
+    return index._downloader
+
+
+def _block_staging(hass: HomeAssistant) -> tuple[asyncio.Event, threading.Event, Any]:
+    """בנייה שנעצרת ב-executor עד ששחררו אותה."""
+    staging, release = asyncio.Event(), threading.Event()
+    real = gtfs.stage_index
+
+    def stage(*args: Any) -> dict[str, int]:
+        hass.loop.call_soon_threadsafe(staging.set)
+        assert release.wait(10)
+        return real(*args)
+
+    return staging, release, patch(f"{INDEX}.stage_index", stage)
+
+
+def _leftovers(index: GtfsIndex) -> list[str]:
+    folder = index._db_path.parent
+    return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
 
 
 @pytest.fixture(autouse=True)
@@ -62,9 +131,7 @@ async def built_index(hass: HomeAssistant, tmp_path: Path):
     test from replacing the file, and under coverage nothing else closes it.
     """
     index = GtfsIndex(hass)
-    db_path = Path(hass.config.path(DOMAIN)) / GTFS_DB_FILENAME
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    build_index(write_feed(tmp_path), db_path, frozenset({21023}), "v1")
+    build_index(write_feed(tmp_path), index.db_path, V1.token)
     yield index
     await index.async_close()
 
@@ -146,7 +213,7 @@ async def test_the_index_answers_every_query_the_card_makes(
 
     noon = datetime(2026, 8, 30, 11, 30, tzinfo=IL)  # a Sunday
     departures = await built_index.async_departures(35962, noon, hours=2)
-    assert [d.eta.strftime("%H:%M") for d in departures] == ["12:00", "12:30"]
+    assert [d.eta.strftime("%H:%M") for d in departures] == ["12:00", "12:15", "12:30"]
     assert all(d.is_realtime is False for d in departures)
 
 
@@ -183,16 +250,15 @@ async def test_closing_releases_the_database(built_index: GtfsIndex) -> None:
         await built_index.async_stop(35962)
 
 
-async def test_an_unchanged_feed_is_not_rebuilt(built_index: GtfsIndex) -> None:
+async def test_an_unchanged_feed_is_not_rebuilt(
+    built_index: GtfsIndex, tmp_path: Path
+) -> None:
     """The whole point of storing the feed version with the index."""
     await built_index.async_load()
-    with patch.object(
-        built_index, "_downloader", **{"async_version": AsyncMock()}
-    ) as downloader:
-        downloader.async_version.return_value.token = "v1"
-        rebuilt = await built_index.async_refresh(frozenset())
+    server = _serve(built_index, tmp_path, "v1")
 
-    assert rebuilt is False
+    assert await built_index.async_refresh() is False
+    assert server.fetched == []
 
 
 async def test_a_failed_build_raises_a_repair_issue(
@@ -205,7 +271,7 @@ async def test_a_failed_build_raises_a_repair_issue(
         "_downloader",
         **{"async_version": AsyncMock(side_effect=GtfsError("feed unreachable"))},
     ):
-        assert await index.async_refresh(frozenset()) is False
+        assert await index.async_refresh() is False
 
     assert index.last_error == "feed unreachable"
     assert issue_registry.async_get_issue(DOMAIN, ISSUE_INDEX_FAILED) is not None
@@ -217,6 +283,8 @@ async def test_a_failed_build_raises_a_repair_issue(
         OSError(28, "No space left on device"),
         sqlite3.OperationalError("database or disk is full"),
         KeyError("trip_id"),
+        zlib.error("invalid stored block lengths"),
+        RuntimeError("unexpected"),
     ],
 )
 async def test_any_failure_mid_build_is_reported_and_fixable(
@@ -234,7 +302,7 @@ async def test_any_failure_mid_build_is_reported_and_fixable(
         patch.object(index, "_downloader", **{"async_version": AsyncMock()}),
         patch.object(index, "_async_build", side_effect=error),
     ):
-        assert await index.async_refresh(frozenset()) is False
+        assert await index.async_refresh() is False
 
     assert index.last_error
     assert index.building is False
@@ -257,62 +325,68 @@ async def test_the_repair_issue_clears_once_a_build_succeeds(
         translation_key=ISSUE_INDEX_FAILED,
     )
 
-    files = write_feed(tmp_path)
-
-    async def fake_build(version, stop_codes):
-        build_index(files, index.db_path, stop_codes, version.token)
-        await index.async_load()
-
-    with (
-        patch.object(index, "_downloader", **{"async_version": AsyncMock()}),
-        patch.object(index, "_async_build", side_effect=fake_build),
-    ):
-        index._downloader.async_version.return_value.token = "v2"
-        assert await index.async_refresh(frozenset()) is True
+    _serve(index, tmp_path)
+    assert await index.async_refresh() is True
 
     assert issue_registry.async_get_issue(DOMAIN, ISSUE_INDEX_FAILED) is None
     await index.async_close()
 
 
-async def test_a_second_refresh_queues_behind_the_first(
+async def test_refreshes_join_the_one_in_flight_and_a_forced_one_queues(
     hass: HomeAssistant,
 ) -> None:
-    """A stop added mid-rebuild must not wait a day for its timetable.
-
-    Refreshes used to return early while another was running, which threw away
-    the very ask that carried the newly configured stop. They serialise now:
-    the one behind re-checks afterwards and usually finds nothing to do.
-    """
     index = GtfsIndex(hass)
     order: list[str] = []
-    started = asyncio.Event()
-    release = asyncio.Event()
+    started, release = asyncio.Event(), asyncio.Event()
 
-    async def fake_refresh(stop_codes: frozenset[int], force: bool) -> bool:
-        order.append(f"start {sorted(stop_codes)}")
+    async def fake_refresh(force: bool) -> bool:
+        order.append(f"start {force}")
         started.set()
         await release.wait()
-        order.append(f"done {sorted(stop_codes)}")
+        order.append(f"done {force}")
         return True
 
     with patch.object(index, "_async_refresh", side_effect=fake_refresh):
-        first = index.async_schedule_refresh(frozenset({21023}))
+        first = index.async_schedule_refresh()
         await started.wait()
-        second = index.async_schedule_refresh(frozenset({20092}))
-        # What a config flow waits on is the latest ask, and the lock makes
-        # waiting for it wait for everything before it.
-        assert index.build_task is second
+        assert index.async_schedule_refresh() is first
+        forced = index.async_schedule_refresh(force=True)
+        assert forced is not first
+        # מי שמחכה, מחכה לאחרון, והמנעול גורם לו לחכות לכל מה שלפניו.
+        assert index.build_task is forced
         release.set()
         assert await first is True
-        assert await second is True
+        assert await forced is True
 
-    assert order == [
-        "start [21023]",
-        "done [21023]",
-        "start [20092]",
-        "done [20092]",
-    ]
+    assert order == ["start False", "done False", "start True", "done True"]
     assert index.build_task is None
+
+
+async def test_ensure_builds_only_when_nothing_else_will(
+    built_index: GtfsIndex,
+) -> None:
+    release = asyncio.Event()
+
+    async def hold(_force: bool) -> bool:
+        return await release.wait()
+
+    with patch.object(built_index, "async_refresh", side_effect=hold) as refresh:
+        built_index.async_ensure()
+        running = built_index.build_task
+        built_index.async_ensure()
+        assert running is not None and built_index.build_task is running
+        release.set()
+        await running
+        assert refresh.await_count == 1
+
+        built_index._retry = lambda: None
+        built_index.async_ensure()
+        assert built_index.build_task is None
+        built_index._retry = None
+
+        await built_index.async_load()
+        built_index.async_ensure()
+        assert built_index.build_task is None
 
 
 async def test_a_full_refresh_downloads_the_members_and_builds_the_index(
@@ -320,46 +394,25 @@ async def test_a_full_refresh_downloads_the_members_and_builds_the_index(
 ) -> None:
     """The whole path: directory, per-member download, executor build, reload."""
     index = GtfsIndex(hass)
-    index.db_path.unlink(missing_ok=True)
-    feed = write_feed(tmp_path)
-
-    members = {
-        name: ZipMember(name, feed[name].stat().st_size, 0, 0)
-        for name in (*MEMBERS, *OPTIONAL_MEMBERS)
-        if name in feed
-    }
-    fetched: list[str] = []
-
-    async def fake_fetch(member: ZipMember, target: Path) -> int:
-        fetched.append(member.name)
-        target.write_bytes(feed[member.name].read_bytes())
-        return member.compress_size
-
-    with patch.object(
-        index,
-        "_downloader",
-        **{
-            "async_version": AsyncMock(),
-            "async_members": AsyncMock(return_value=members),
-            "async_fetch_member": AsyncMock(side_effect=fake_fetch),
-        },
-    ):
-        index._downloader.async_version.return_value.token = "v9"
-        index._downloader.async_version.return_value.size = 1234
-        assert await index.async_refresh(frozenset({21023})) is True
+    server = _serve(index, tmp_path, "v9")
+    assert await index.async_refresh() is True
 
     # The fixture is in the current format, so it has no calendar_dates.txt.
-    assert sorted(fetched) == sorted(members)
+    assert sorted(server.fetched) == sorted(FEED)
     assert index.available is True
     assert index.last_build is not None
     assert index.last_build["stops"] == 4
     assert index.last_error is None
+    assert index.covers(21023) and index.covers(1)
 
     # And it is genuinely queryable afterwards.
     stop = await index.async_stop(35962)
     assert stop is not None and stop.name == "הקוממיות"
     assert await index.async_route_shape(34447) is not None
     assert index.built is not None
+    # מחוץ לגיבויים, ובלי שאריות.
+    assert index.db_path == Path(hass.config.cache_path(DOMAIN)) / GTFS_DB_FILENAME
+    assert _leftovers(index) == [GTFS_DB_FILENAME]
     await index.async_close()
 
 
@@ -368,81 +421,369 @@ async def test_a_feed_without_the_optional_members_still_builds(
 ) -> None:
     """shapes.txt only adds the map; a feed without it is still a timetable."""
     index = GtfsIndex(hass)
-    index.db_path.unlink(missing_ok=True)
-    feed = write_feed(tmp_path, {"shapes.txt": None})
-    members = {
-        name: ZipMember(name, feed[name].stat().st_size, 0, 0)
-        for name in (*MEMBERS, "calendar.txt")
-    }
-
-    async def fake_fetch(member: ZipMember, target: Path) -> int:
-        target.write_bytes(feed[member.name].read_bytes())
-        return member.compress_size
-
-    with patch.object(
-        index,
-        "_downloader",
-        **{
-            "async_version": AsyncMock(),
-            "async_members": AsyncMock(return_value=members),
-            "async_fetch_member": AsyncMock(side_effect=fake_fetch),
-        },
-    ):
-        index._downloader.async_version.return_value.token = "v9"
-        index._downloader.async_version.return_value.size = 1234
-        assert await index.async_refresh(frozenset({21023})) is True
+    _serve(index, tmp_path, shapes=None)
+    assert await index.async_refresh() is True
 
     assert index.last_build is not None and index.last_build["shapes"] == 0
     assert await index.async_route_shape(34447) is None
     await index.async_close()
 
 
-async def test_a_schema_2_index_keeps_answering_until_it_is_rebuilt(
+async def test_a_stop_nobody_configured_has_its_buses(
     built_index: GtfsIndex, tmp_path: Path
 ) -> None:
-    """An upgrade must not leave every card without a timetable for a build.
+    """שורש הבעיה: הוספת תחנה היא קריאה מהאינדקס, בלי הורדה ובלי בנייה."""
+    await built_index.async_load()
+    server = _serve(built_index, tmp_path)
+    noon = datetime(2026, 8, 30, 12, 0, tzinfo=IL)
 
-    The feed and the stops are unchanged, so only the schema calls for the
-    rebuild that follows.
-    """
-    writable = sqlite3.connect(built_index.db_path)
-    writable.execute("UPDATE meta SET value='2' WHERE key='schema'")
-    writable.execute("DROP TABLE shapes")
-    writable.execute("ALTER TABLE routes DROP COLUMN shape_id")
-    writable.commit()
-    writable.close()
+    for code, expected in ((21023, ["12:05", "12:45"]), (35962, ["12:15"])):
+        arrivals = await built_index.async_departures(code, noon)
+        buses = [a.eta.strftime("%H:%M") for a in arrivals if a.line_ref == "960"]
+        assert buses == expected
+        assert await built_index.async_next_departure(code, noon) is not None
+    assert server.fetched == [] and built_index.build_task is None
 
+
+# --- an index from an earlier version ---------------------------------------
+
+
+@pytest.fixture
+async def legacy_index(hass: HomeAssistant):
+    """אינדקס סכמה 5 אמיתי, במיקום שבו גרסה 1.7 שמרה אותו."""
+    index = GtfsIndex(hass)
+    write_legacy(index._legacy_path)
+    yield index
+    await index.async_close()
+
+
+async def test_the_old_index_answers_until_the_first_build(
+    legacy_index: GtfsIndex, tmp_path: Path
+) -> None:
+    assert await legacy_index.async_load() is True
+    assert legacy_index.schema == 5
+    assert legacy_index.db_path == legacy_index._legacy_path
+    # באינדקס הזה לוח ריק בתחנה שלא הוגדרה לא אומר שאין שירות.
+    assert legacy_index.covers(21023) and not legacy_index.covers(35962)
+    noon = datetime(2026, 8, 30, 11, 50, tzinfo=IL)
+    [bus] = await legacy_index.async_departures(21023, noon, hours=1)
+    assert bus.journey_ref == 123
+
+    _serve(legacy_index, tmp_path)
+    assert await legacy_index.async_refresh() is True
+    assert legacy_index.db_path == legacy_index._db_path
+    assert legacy_index.covers(35962)
+    assert not legacy_index._legacy_path.parent.exists()
+    assert await legacy_index.async_refresh() is False
+
+
+async def test_a_failed_build_leaves_the_old_index_in_place(
+    hass: HomeAssistant, legacy_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await legacy_index.async_load()
+    _serve(legacy_index, tmp_path, stop_times="trip_id\n")
+    assert await legacy_index.async_refresh() is False
+    assert legacy_index.last_error
+    assert (await legacy_index.async_stop(21023)) is not None
+    assert _leftovers(legacy_index) == []
+
+    # וגם אחרי הפעלה מחדש.
+    await legacy_index.async_close()
+    restarted = GtfsIndex(hass)
+    assert await restarted.async_load() is True
+    assert restarted.schema == 5
+    await restarted.async_close()
+
+
+async def test_an_old_folder_that_cannot_be_deleted_is_only_reported(
+    legacy_index: GtfsIndex, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    await legacy_index.async_load()
+    foreign = legacy_index._legacy_path.parent / "notes.txt"
+    foreign.write_text("mine")
+    _serve(legacy_index, tmp_path)
+
+    assert await legacy_index.async_refresh() is True
+    assert legacy_index.last_error is None
+    assert "Could not remove the old GTFS index folder" in caplog.text
+    assert not legacy_index._legacy_path.exists()
+    assert foreign.exists()
+
+
+async def test_a_damaged_new_index_falls_back_to_the_old_one(
+    legacy_index: GtfsIndex,
+) -> None:
+    legacy_index._db_path.parent.mkdir(parents=True)
+    legacy_index._db_path.write_bytes(b"not a database" * 100)
+    assert await legacy_index.async_load() is True
+    assert legacy_index.schema == 5
+
+
+async def test_a_leftover_old_folder_goes_once_the_new_index_opens(
+    built_index: GtfsIndex,
+) -> None:
+    write_legacy(built_index._legacy_path)
     assert await built_index.async_load() is True
+    assert not built_index._legacy_path.parent.exists()
+
+
+# --- what goes wrong mid-build ----------------------------------------------
+
+
+async def test_a_feed_replaced_mid_download_is_started_over_once(
+    built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    server = _serve(built_index, tmp_path)
+    newer = FeedVersion("v3", None, 1234)
+
+    async def replaced(_member: ZipMember) -> None:
+        if len(server.fetched) == 2 and server.version != newer:
+            server.version = newer
+            raise FeedChangedError("200")
+
+    server.before_fetch = replaced
+    assert await built_index.async_refresh() is True
+    assert built_index._state is not None
+    assert built_index._state.version == newer.token
+    assert len(server.fetched) == 2 + len(FEED)
+
+
+@pytest.mark.parametrize("keeps_changing", [True, False])
+async def test_a_feed_that_stays_broken_fails_the_build(
+    built_index: GtfsIndex, tmp_path: Path, keeps_changing: bool
+) -> None:
+    """דף שגיאה באותה גרסה, או פיד שמוחלף שוב ושוב: לא לולאה של הורדות."""
+    await built_index.async_load()
+    server = _serve(built_index, tmp_path)
+    attempts = 0
+
+    async def broken(_member: ZipMember) -> None:
+        nonlocal attempts
+        attempts += 1
+        if keeps_changing:
+            server.version = FeedVersion(f"v{attempts + 2}", None, 1234)
+        raise FeedChangedError("the server answered 200 instead of 206")
+
+    server.before_fetch = broken
+    assert await built_index.async_refresh() is False
+    assert attempts == (2 if keeps_changing else 1)
+    assert built_index.last_error is not None and "200" in built_index.last_error
     assert (await built_index.async_stop(21023)) is not None
-    assert await built_index.async_route_shape(34447) is None
+    assert _leftovers(built_index) == [GTFS_DB_FILENAME]
 
-    feed = write_feed(tmp_path)
-    members = {
-        name: ZipMember(name, feed[name].stat().st_size, 0, 0)
-        for name in (*MEMBERS, *OPTIONAL_MEMBERS)
-        if name in feed
-    }
 
-    async def fake_fetch(member: ZipMember, target: Path) -> int:
-        target.write_bytes(feed[member.name].read_bytes())
-        return member.compress_size
+async def test_a_full_disk_is_refused_before_downloading(
+    built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    server = _serve(built_index, tmp_path)
+    with patch(f"{INDEX}.shutil.disk_usage") as usage:
+        usage.return_value.free = 10 << 20
+        assert await built_index.async_refresh() is False
+    assert server.fetched == []
+    assert built_index.last_error is not None
+    assert "not enough disk space" in built_index.last_error
+    assert built_index.available
 
-    with patch.object(
-        built_index,
-        "_downloader",
-        **{
-            "async_version": AsyncMock(),
-            "async_members": AsyncMock(return_value=members),
-            "async_fetch_member": AsyncMock(side_effect=fake_fetch),
-        },
-    ):
-        built_index._downloader.async_version.return_value.token = "v1"
-        built_index._downloader.async_version.return_value.size = 1234
-        assert await built_index.async_refresh(frozenset({21023})) is True
-        # Now current: the same feed and stops are left alone.
-        assert await built_index.async_refresh(frozenset({21023})) is False
 
-    assert await built_index.async_route_shape(34447) is not None
+async def test_a_damaged_download_never_replaces_the_index(
+    built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    server = _serve(built_index, tmp_path)
+    directory = await server.async_members(server.version)
+    server.feed["trips.txt"].write_bytes(b"\xff" * 50)
+    with patch.object(server, "async_members", AsyncMock(return_value=directory)):
+        assert await built_index.async_refresh() is False
+    assert built_index.last_error
+    assert (await built_index.async_stop(21023)) is not None
+    assert _leftovers(built_index) == [GTFS_DB_FILENAME]
+
+
+async def test_a_failed_swap_leaves_the_index_answering(
+    built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    _serve(built_index, tmp_path)
+    with patch(f"{INDEX}.activate_index", side_effect=OSError(5, "I/O error")):
+        assert await built_index.async_refresh() is False
+    assert (await built_index.async_stop(21023)) is not None
+    assert built_index._state is not None
+    assert built_index._state.version == V1.token
+
+
+async def test_queries_never_fail_while_the_index_is_replaced(
+    built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    _serve(built_index, tmp_path)
+    noon = datetime(2026, 8, 30, 11, 30, tzinfo=IL)
+    done = False
+    answered = 0
+
+    async def ask() -> None:
+        nonlocal answered
+        while not done:
+            arrivals = await built_index.async_departures(35962, noon, hours=2)
+            assert len(arrivals) == 3
+            found = await built_index.async_trip_profiles(a.trip_idx for a in arrivals)
+            assert len(found) == 3
+            assert await built_index.async_stop(21023) is not None
+            answered += 1
+            # ב-debug ה-executor לפעמים מסיים לפני ה-await, והוא לא מוותר על התור.
+            await asyncio.sleep(0)
+
+    askers = [asyncio.create_task(ask()) for _ in range(4)]
+    try:
+        for _ in range(5):
+            assert await built_index.async_refresh(force=True) is True
+    finally:
+        done = True
+    await asyncio.gather(*askers)
+    assert answered > 5
+
+
+# --- stopping ---------------------------------------------------------------
+
+
+async def test_shutdown_stops_a_build_that_is_running(
+    hass: HomeAssistant, built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    _serve(built_index, tmp_path)
+    staging, release, blocked = _block_staging(hass)
+    with blocked:
+        task = built_index.async_schedule_refresh()
+        await staging.wait()
+        built_index.async_shutdown()
+        release.set()
+        assert await task is False
+    # לא תקלה: אין הודעה למשתמש, אין ניסיון חוזר, והקודם נשאר.
+    assert built_index.last_error is None and built_index._retry is None
+    assert _leftovers(built_index) == [GTFS_DB_FILENAME]
+    assert await built_index.async_refresh() is False
+
+
+async def test_cancelling_the_build_task_waits_for_its_thread(
+    hass: HomeAssistant, built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    _serve(built_index, tmp_path)
+    staging, release, blocked = _block_staging(hass)
+    with blocked:
+        task = built_index.async_schedule_refresh()
+        await staging.wait()
+        task.cancel()
+        hass.loop.call_later(0.05, release.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert _leftovers(built_index) == [GTFS_DB_FILENAME]
+    assert built_index.building is False
+    # והבא בתור לא נתקע.
+    assert await built_index.async_refresh() is True
+
+
+@pytest.mark.parametrize("phase", ["download", "build"])
+async def test_removal_mid_build_leaves_nothing_behind(
+    hass: HomeAssistant, built_index: GtfsIndex, tmp_path: Path, phase: str
+) -> None:
+    await built_index.async_load()
+    write_legacy(built_index._legacy_path)
+    server = _serve(built_index, tmp_path)
+    staging, release, blocked = _block_staging(hass)
+    if phase == "download":
+
+        async def hang(_member: ZipMember) -> None:
+            staging.set()
+            await asyncio.Event().wait()
+
+        server.before_fetch = hang
+    with blocked:
+        task = built_index.async_schedule_refresh()
+        await staging.wait()
+        hass.loop.call_later(0.05, release.set)
+        await built_index.async_discard()
+    await asyncio.wait({task})
+    assert not built_index.available
+    assert not built_index._db_path.parent.exists()
+    assert not built_index._legacy_path.parent.exists()
+
+    # הוספה מחדש בלי הפעלה מחדש בונה כרגיל.
+    server.before_fetch = None
+    assert await built_index.async_refresh() is True
+
+
+async def test_removal_before_the_first_new_build_deletes_the_old_folder(
+    legacy_index: GtfsIndex,
+) -> None:
+    await legacy_index.async_load()
+    await legacy_index.async_discard()
+    assert not legacy_index._legacy_path.parent.exists()
+
+
+async def test_one_folder_that_cannot_be_deleted_does_not_keep_the_other(
+    legacy_index: GtfsIndex, caplog: pytest.LogCaptureFixture
+) -> None:
+    legacy_index._db_path.parent.mkdir(parents=True)
+    real = gtfs_index.shutil.rmtree
+
+    def denied(path: Path, ignore_errors: bool = False) -> None:
+        if path == legacy_index._db_path.parent:
+            raise OSError(13, "denied")
+        real(path, ignore_errors)
+
+    with patch(f"{INDEX}.shutil.rmtree", denied):
+        await legacy_index.async_discard()
+    assert "Could not remove the GTFS index folder" in caplog.text
+    assert not legacy_index._legacy_path.parent.exists()
+
+
+# --- a damaged index --------------------------------------------------------
+
+
+def _corrupt(_connection: sqlite3.Connection) -> None:
+    error = sqlite3.DatabaseError("database disk image is malformed")
+    error.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+    raise error
+
+
+async def test_a_corrupt_index_is_dropped_and_rebuilt_once(
+    hass: HomeAssistant, built_index: GtfsIndex, tmp_path: Path
+) -> None:
+    await built_index.async_load()
+    server = _serve(built_index, tmp_path, "v1")
+    with pytest.raises(GtfsError):
+        await built_index._query(_corrupt)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert built_index.available
+    assert len(server.fetched) == len(FEED)
+
+    # שוב באותו יום: ממתין, ולא מוריד 170MB בלולאה.
+    with pytest.raises(GtfsError):
+        await built_index._query(_corrupt)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not built_index.available
+    assert built_index._retry is not None
+    assert len(server.fetched) == len(FEED)
+
+
+async def test_a_passing_read_error_keeps_the_index(built_index: GtfsIndex) -> None:
+    await built_index.async_load()
+
+    def busy(_connection: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with pytest.raises(GtfsError):
+        await built_index._query(busy)
+    assert built_index.available
+
+
+async def test_a_damaged_shape_is_an_index_error(built_index: GtfsIndex) -> None:
+    await built_index.async_load()
+    with pytest.raises(GtfsError):
+        await built_index._query(lambda _connection: zlib.decompress(b"junk"))
+    assert built_index.available
 
 
 async def test_a_feed_missing_a_member_is_refused(
@@ -460,7 +801,7 @@ async def test_a_feed_missing_a_member_is_refused(
             "async_members": AsyncMock(return_value={"agency.txt": None}),
         },
     ):
-        assert await index.async_refresh(frozenset()) is False
+        assert await index.async_refresh() is False
 
     assert index.last_error is not None
     assert "stop_times.txt" in index.last_error
@@ -488,7 +829,7 @@ async def test_a_failed_build_is_retried_sooner_than_tomorrow(
         patch.object(index, "_downloader", **{"async_version": failing}),
     ):
         for _ in range(5):
-            await index.async_refresh(frozenset())
+            await index.async_refresh()
         assert delays == [
             timedelta(minutes=15),
             timedelta(hours=1),
@@ -499,7 +840,7 @@ async def test_a_failed_build_is_retried_sooner_than_tomorrow(
 
         failing.side_effect = None
         with patch.object(index, "_async_build", AsyncMock()):
-            await index.async_refresh(frozenset())
+            await index.async_refresh()
     assert index._failures == 0
     assert index._retry is None
 
@@ -537,102 +878,6 @@ async def test_leftovers_of_an_interrupted_download_are_removed_on_load(
     assert not leftover.parent.exists()
 
 
-@pytest.fixture
-async def built_for(hass: HomeAssistant, tmp_path: Path):
-    """Build an index for a given set of stops, and close it afterwards.
-
-    Closing matters on Windows, where an open sqlite connection stops the next
-    test from unlinking the file.
-    """
-    opened: list[GtfsIndex] = []
-
-    async def _build(codes: frozenset[int]) -> tuple[GtfsIndex, dict[str, Path]]:
-        index = GtfsIndex(hass)
-        for previous in opened:
-            await previous.async_close()
-        index.db_path.unlink(missing_ok=True)
-        files = write_feed(tmp_path)
-        build_index(files, index.db_path, codes, "v1")
-        await index.async_load()
-        opened.append(index)
-        return index, files
-
-    yield _build
-
-    for index in opened:
-        await index.async_close()
-
-
-async def test_an_unchanged_feed_and_the_same_stops_do_not_rebuild(built_for) -> None:
-    index, _ = await built_for(frozenset({21023}))
-
-    with patch.object(index, "_downloader", **{"async_version": AsyncMock()}):
-        index._downloader.async_version.return_value.token = "v1"
-        assert await index.async_refresh(frozenset({21023})) is False
-
-
-async def test_a_newly_configured_stop_rebuilds_an_otherwise_current_index(
-    built_for,
-) -> None:
-    """The feed never changes when a stop is added, so nothing else notices.
-
-    Regression: bus timetables are only stored for the stops the build is told
-    about, and adding one used to leave the index exactly as it was -- so the
-    documented fallback for a stop curlbus cannot answer never appeared.
-    """
-    index, files = await built_for(frozenset({21023}))
-
-    async def fake_build(version, stop_codes):
-        # The real _async_build closes the reader first, because the finished
-        # index replaces the file it is holding open.
-        await index.async_close()
-        build_index(files, index.db_path, stop_codes, version.token)
-        await index.async_load()
-
-    with (
-        patch.object(index, "_downloader", **{"async_version": AsyncMock()}),
-        patch.object(index, "_async_build", side_effect=fake_build),
-    ):
-        index._downloader.async_version.return_value.token = "v1"  # unchanged
-        assert await index.async_refresh(frozenset({21023, 35962})) is True
-
-    assert stored_stop_codes(index._connection) == frozenset({21023, 35962})
-
-
-async def test_dropping_a_stop_does_not_force_a_rebuild(built_for) -> None:
-    """The extra timetable is harmless; re-downloading 90 MB to remove it is not."""
-    index, _ = await built_for(frozenset({21023, 35962}))
-
-    with patch.object(index, "_downloader", **{"async_version": AsyncMock()}):
-        index._downloader.async_version.return_value.token = "v1"
-        assert await index.async_refresh(frozenset({21023})) is False
-
-
-async def test_an_index_from_before_this_was_recorded_rebuilds_once(built_for) -> None:
-    """Existing installs have no record of what they indexed; assume nothing."""
-    index, files = await built_for(frozenset({21023}))
-    await index.async_close()
-    writable = sqlite3.connect(index.db_path)
-    writable.execute("DELETE FROM meta WHERE key='stops'")
-    writable.commit()
-    writable.close()
-    await index.async_load()
-
-    async def fake_build(version, stop_codes):
-        # The real _async_build closes the reader first, because the finished
-        # index replaces the file it is holding open.
-        await index.async_close()
-        build_index(files, index.db_path, stop_codes, version.token)
-        await index.async_load()
-
-    with (
-        patch.object(index, "_downloader", **{"async_version": AsyncMock()}),
-        patch.object(index, "_async_build", side_effect=fake_build),
-    ):
-        index._downloader.async_version.return_value.token = "v1"
-        assert await index.async_refresh(frozenset({21023})) is True
-
-
 # --- the index answers all the way through a rebuild ------------------------
 
 
@@ -647,42 +892,10 @@ async def test_the_index_keeps_answering_while_a_rebuild_runs(
     reached the frontend as an unhandled WebSocket error.
     """
     assert await built_index.async_load() is True
-    feed = write_feed(tmp_path)
-    members = {
-        name: ZipMember(name, feed[name].stat().st_size, 0, 0)
-        for name in (*MEMBERS, *OPTIONAL_MEMBERS)
-        if name in feed
-    }
-    staging = asyncio.Event()
-    release = asyncio.Event()
-
-    async def fake_fetch(member: ZipMember, target: Path) -> int:
-        target.write_bytes(feed[member.name].read_bytes())
-        return member.compress_size
-
-    real_stage = gtfs.stage_index
-
-    def blocking_stage(*args: object, **kwargs: object) -> dict[str, int]:
-        hass.loop.call_soon_threadsafe(staging.set)
-        asyncio.run_coroutine_threadsafe(release.wait(), hass.loop).result(10)
-        return real_stage(*args, **kwargs)  # type: ignore[arg-type]
-
-    with (
-        patch.object(
-            built_index,
-            "_downloader",
-            **{
-                "async_version": AsyncMock(),
-                "async_members": AsyncMock(return_value=members),
-                "async_fetch_member": AsyncMock(side_effect=fake_fetch),
-            },
-        ),
-        patch("custom_components.israel_transit.index.stage_index", blocking_stage),
-    ):
-        built_index._downloader.async_version.return_value.token = "v2"
-        built_index._downloader.async_version.return_value.size = 1234
-        task = built_index.async_schedule_refresh(frozenset({21023}))
-
+    _serve(built_index, tmp_path)
+    staging, release, blocked = _block_staging(hass)
+    with blocked:
+        task = built_index.async_schedule_refresh()
         await staging.wait()
         assert built_index.building is True
         # The whole point: still open, still answering, mid-build.

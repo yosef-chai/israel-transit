@@ -337,16 +337,9 @@ async def test_untracking_a_line_removes_its_sensors(
     assert not any("line_91" in unique_id for unique_id in remaining)
 
 
-async def test_a_stop_added_while_the_entry_was_not_loaded_gets_its_timetable(
+async def test_a_stop_added_while_the_entry_was_not_loaded_needs_no_build(
     hass: HomeAssistant, loaded_entry: MockConfigEntry, mock_index: AsyncMock
 ) -> None:
-    """Regression: adding stops quickly left all but the first out of the index.
-
-    Each new stop reloads the entry, and Home Assistant calls the update
-    listener only while the entry is loaded. A stop added during the reload for
-    the one before it never reached the listener, so nothing asked for its
-    timetable until the daily check. Setting the entry up now asks.
-    """
     assert await hass.config_entries.async_unload(loaded_entry.entry_id)
     await hass.async_block_till_done()
     hass.config_entries.async_add_subentry(
@@ -357,6 +350,5 @@ async def test_a_stop_added_while_the_entry_was_not_loaded_gets_its_timetable(
     assert await hass.config_entries.async_setup(loaded_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_index.async_schedule_refresh.called
-    stop_codes = mock_index.async_schedule_refresh.call_args.args[0]
-    assert 20092 in (stop_codes() if callable(stop_codes) else stop_codes)
+    assert len(loaded_entry.runtime_data) == 2
+    mock_index.async_schedule_refresh.assert_not_called()

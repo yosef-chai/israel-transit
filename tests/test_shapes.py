@@ -10,47 +10,65 @@ import importlib
 import math
 import sqlite3
 import struct
+import zlib
 from array import array
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from conftest import PACKAGE
-from gtfs_fixture import TRIPS, write_feed
+from gtfs_fixture import SHAPES, TRIPS, write_feed
 
 gtfs = importlib.import_module(f"{PACKAGE}.gtfs")
 
-# 21023 is on the first tram route and on the bus; 36307 is on both tram routes.
-BUS_STOP = 21023
-TRAM_STOP = 36307
 
-
-def _build(tmp_path: Path, stops: set[int], **members: str | None):
+def _build(tmp_path: Path, **members: str | None):
     files = write_feed(
         tmp_path, {f"{name}.txt": text for name, text in members.items()}
     )
     db = tmp_path / "gtfs.sqlite"
-    stats = gtfs.build_index(files, db, frozenset(stops), "v1")
+    stats = gtfs.build_index(files, db, "v1")
     return gtfs.connect(db), stats
 
 
-def test_a_route_through_an_indexed_stop_gets_its_shape(tmp_path: Path) -> None:
-    connection, stats = _build(tmp_path, {BUS_STOP})
+def test_every_route_gets_its_shape(tmp_path: Path) -> None:
+    """תחנה שתתווסף מחר תצייר את הקווים שלה בלי בנייה."""
+    connection, stats = _build(tmp_path)
     try:
         assert gtfs.route_shape(connection, 34447) == [
             [32.01, 34.75],
             [32.1, 34.87],
             [32.072666, 34.79339],
         ]
-        # The other tram direction does not pass this stop, so it is not kept.
-        assert gtfs.route_shape(connection, 34448) is None
-        assert stats["shapes"] == 2
+        assert stats["shapes"] == 3
+    finally:
+        connection.close()
+
+
+def test_a_shape_no_trip_uses_is_not_kept(tmp_path: Path) -> None:
+    orphan = SHAPES + "9,32.0,34.8,1\n9,32.1,34.9,2\n"
+    connection, stats = _build(tmp_path, shapes=orphan)
+    connection.close()
+    assert stats["shapes"] == 3
+
+
+def test_a_shape_split_across_the_file_is_whole(tmp_path: Path) -> None:
+    head, *rows = SHAPES.strip().split("\n")
+    rows.append(rows.pop(0))
+    connection, stats = _build(tmp_path, shapes="\n".join([head, *rows]) + "\n")
+    try:
+        assert stats["shapes"] == 3
+        assert gtfs.route_shape(connection, 34447) == [
+            [32.01, 34.75],
+            [32.1, 34.87],
+            [32.072666, 34.79339],
+        ]
     finally:
         connection.close()
 
 
 def test_the_opposite_direction_has_its_own_shape(tmp_path: Path) -> None:
-    connection, _ = _build(tmp_path, {TRAM_STOP})
+    connection, _ = _build(tmp_path)
     try:
         forward = gtfs.route_shape(connection, 34447)
         backward = gtfs.route_shape(connection, 34448)
@@ -61,7 +79,7 @@ def test_the_opposite_direction_has_its_own_shape(tmp_path: Path) -> None:
 
 def test_points_are_sorted_and_zero_points_dropped(tmp_path: Path) -> None:
     """Shape 2 is listed out of order and carries a (0, 0) point."""
-    connection, _ = _build(tmp_path, {BUS_STOP})
+    connection, _ = _build(tmp_path)
     try:
         assert gtfs.route_shape(connection, 960) == [
             [32.072666, 34.79339],
@@ -71,21 +89,21 @@ def test_points_are_sorted_and_zero_points_dropped(tmp_path: Path) -> None:
         connection.close()
 
 
-def test_no_indexed_stop_means_no_shapes(tmp_path: Path) -> None:
-    connection, stats = _build(tmp_path, set())
+@pytest.mark.parametrize("point", ["inf,34.8", "1e300,34.8", "junk,34.8"])
+def test_a_point_that_is_not_a_place_is_skipped(tmp_path: Path, point: str) -> None:
+    connection, _ = _build(tmp_path, shapes=SHAPES + f"2,{point},25\n")
     try:
-        assert stats["shapes"] == 0
-        assert gtfs.route_shape(connection, 34447) is None
+        assert len(gtfs.route_shape(connection, 960)) == 2
     finally:
         connection.close()
 
 
 def test_a_feed_without_shapes_still_builds(tmp_path: Path) -> None:
-    connection, stats = _build(tmp_path, {BUS_STOP}, shapes=None)
+    connection, stats = _build(tmp_path, shapes=None)
     try:
         assert stats["shapes"] == 0
         assert gtfs.route_shape(connection, 34447) is None
-        assert gtfs.get_stop(connection, BUS_STOP) is not None
+        assert gtfs.get_stop(connection, 21023) is not None
     finally:
         connection.close()
 
@@ -96,7 +114,7 @@ def test_a_pattern_trip_without_a_shape_takes_the_common_one(tmp_path: Path) -> 
     )
     trips += "960,1,bus-c,אור יהודה_מסוף,0,2,1\n960,1,bus-d,אור יהודה_מסוף,0,1,1\n"
     assert trips != TRIPS
-    connection, _ = _build(tmp_path, {BUS_STOP}, trips=trips)
+    connection, _ = _build(tmp_path, trips=trips)
     try:
         assert gtfs.route_shape(connection, 960) == [
             [32.072666, 34.79339],
@@ -106,15 +124,16 @@ def test_a_pattern_trip_without_a_shape_takes_the_common_one(tmp_path: Path) -> 
         connection.close()
 
 
-def test_a_shared_shape_is_stored_and_simplified_once(tmp_path: Path) -> None:
+def test_a_shared_shape_is_stored_once(tmp_path: Path) -> None:
     trips = TRIPS.replace("פתח תקווה_קרית אריה,1,3,1", "פתח תקווה_קרית אריה,1,1,1")
     assert trips != TRIPS
     real = gtfs.encode_shape
     with patch.object(gtfs, "encode_shape", side_effect=real) as encode:
-        connection, stats = _build(tmp_path, {TRAM_STOP}, trips=trips)
+        connection, stats = _build(tmp_path, trips=trips)
     try:
-        assert encode.call_count == 1
-        assert stats["shapes"] == 1
+        # זה של הרכבת הקלה, וזה של האוטובוס.
+        assert encode.call_count == 2
+        assert stats["shapes"] == 2
         assert gtfs.route_shape(connection, 34447) == gtfs.route_shape(
             connection, 34448
         )
@@ -122,25 +141,37 @@ def test_a_shared_shape_is_stored_and_simplified_once(tmp_path: Path) -> None:
         connection.close()
 
 
-def test_the_blob_is_little_endian_microdegrees(tmp_path: Path) -> None:
-    connection, _ = _build(tmp_path, {BUS_STOP})
+def test_the_blob_is_compressed_whole_differences(tmp_path: Path) -> None:
+    connection, _ = _build(tmp_path)
     try:
         blob = connection.execute(
             "SELECT points FROM shapes WHERE shape_id = '2'"
         ).fetchone()["points"]
     finally:
         connection.close()
-    assert struct.unpack("<4i", blob) == (
+    assert struct.unpack("<4i", zlib.decompress(blob)) == (
         32_072_666,
         34_793_390,
-        32_010_000,
-        34_750_000,
+        -62_666,
+        -43_390,
     )
     assert gtfs.decode_shape(blob) == [[32.072666, 34.79339], [32.01, 34.75]]
 
 
+def test_thousands_of_points_come_back_without_drift() -> None:
+    """הפרשים של float היו צוברים שגיאה לאורך המסלול."""
+    count = 20_000
+    seqs = array("i", range(count))
+    lats = array("i", (31_000_000 + (i * 7919) % 2_000_003 for i in range(count)))
+    lons = array("i", (34_200_000 + (i * 104_729) % 1_500_007 for i in range(count)))
+    shape = gtfs.decode_shape(gtfs.encode_shape(seqs, lats, lons))
+    assert shape[0] == [lats[0] / 1e6, lons[0] / 1e6]
+    assert shape[-1] == [lats[-1] / 1e6, lons[-1] / 1e6]
+
+
 def test_a_schema_2_index_answers_without_a_shape(tmp_path: Path) -> None:
-    connection = sqlite3.connect(":memory:")
+    connection = sqlite3.connect(":memory:", factory=gtfs.IndexConnection)
+    connection.schema = 2
     connection.row_factory = sqlite3.Row
     connection.execute("CREATE TABLE routes (route_id INTEGER PRIMARY KEY)")
     assert gtfs.route_shape(connection, 34447) is None

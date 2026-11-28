@@ -7,11 +7,16 @@ import logging
 import struct
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
-from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STOP,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -35,11 +40,15 @@ from custom_components.israel_transit.const import (
     CARD_URL,
     CONF_RAIL_DESTINATION,
     DOMAIN,
-    GTFS_DB_FILENAME,
+    GTFS_CHECK_INTERVAL_HOURS,
     INTEGRATION_TITLE,
 )
 
-from .common import MockConfigEntry, WebSocketGenerator
+from .common import (
+    MockConfigEntry,
+    WebSocketGenerator,
+    async_fire_time_changed,
+)
 from .conftest import STOP, make_arrival, stop_device, stop_subentry
 
 RAIL_ROUTE = RouteInfo(
@@ -56,30 +65,17 @@ RAIL_ROUTE = RouteInfo(
 # --- removal ----------------------------------------------------------------
 
 
-async def test_removing_the_last_stop_deletes_the_local_index(
-    hass: HomeAssistant,
-    mock_index: AsyncMock,
-    mock_curlbus: AsyncMock,
-    mock_card_registration: None,
-    config_entry: MockConfigEntry,
+async def test_removing_the_integration_discards_the_local_index(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, mock_index: AsyncMock
 ) -> None:
-    """A 20 MB index has no business outliving the integration."""
-    config_entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    """An index of 70 MB has no business outliving the integration."""
+    await hass.config_entries.async_remove(loaded_entry.entry_id)
     await hass.async_block_till_done()
 
-    index_dir = Path(hass.config.path(DOMAIN))
-    index_dir.mkdir(parents=True, exist_ok=True)
-    (index_dir / GTFS_DB_FILENAME).write_bytes(b"not really a database")
-
-    await hass.config_entries.async_remove(config_entry.entry_id)
-    await hass.async_block_till_done()
-
-    assert not index_dir.exists()
-    assert mock_index.async_close.called
+    mock_index.async_discard.assert_awaited_once()
 
 
-async def test_the_index_survives_while_another_stop_still_needs_it(
+async def test_the_index_survives_while_another_entry_still_needs_it(
     hass: HomeAssistant,
     mock_index: AsyncMock,
     mock_curlbus: AsyncMock,
@@ -92,14 +88,57 @@ async def test_the_index_survives_while_another_stop_still_needs_it(
         assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    index_dir = Path(hass.config.path(DOMAIN))
-    index_dir.mkdir(parents=True, exist_ok=True)
-    (index_dir / GTFS_DB_FILENAME).write_bytes(b"kept")
-
     await hass.config_entries.async_remove(config_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert (index_dir / GTFS_DB_FILENAME).exists()
+    mock_index.async_discard.assert_not_awaited()
+
+
+async def test_after_removal_the_daily_check_downloads_nothing(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, mock_index: AsyncMock
+) -> None:
+    daily = timedelta(hours=GTFS_CHECK_INTERVAL_HOURS, seconds=1)
+    mock_index.async_schedule_refresh.reset_mock()
+    async_fire_time_changed(hass, dt_util.utcnow() + daily)
+    await hass.async_block_till_done()
+    mock_index.async_schedule_refresh.assert_called_once()
+
+    await hass.config_entries.async_remove(loaded_entry.entry_id)
+    mock_index.async_schedule_refresh.reset_mock()
+    async_fire_time_changed(hass, dt_util.utcnow() + 2 * daily)
+    await hass.async_block_till_done()
+    mock_index.async_schedule_refresh.assert_not_called()
+
+
+async def test_home_assistant_stopping_stops_the_build(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, mock_index: AsyncMock
+) -> None:
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    mock_index.async_shutdown.assert_called_once()
+    mock_index.async_close.assert_awaited_once()
+
+
+async def test_the_old_list_of_card_stops_is_removed(
+    hass: HomeAssistant,
+    hass_storage: dict[str, Any],
+    mock_index: AsyncMock,
+    mock_card_registration: None,
+) -> None:
+    key = f"{DOMAIN}.card_stops"
+    hass_storage[key] = {"version": 1, "key": key, "data": {"stops": {}}}
+    assert await async_setup_component(hass, DOMAIN, {})
+    assert key not in hass_storage
+
+
+async def test_an_old_list_that_cannot_be_removed_does_not_stop_the_setup(
+    hass: HomeAssistant, mock_index: AsyncMock, mock_card_registration: None
+) -> None:
+    with patch(
+        "custom_components.israel_transit.Store.async_remove",
+        side_effect=OSError(13, "denied"),
+    ):
+        assert await async_setup_component(hass, DOMAIN, {})
 
 
 # --- the dashboard card -----------------------------------------------------
@@ -462,18 +501,13 @@ async def test_a_live_arrival_inherits_its_mode_from_the_route(
     assert row["destination"] == "אור יהודה_מסוף אור יהודה"
 
 
-async def test_the_build_is_told_which_stops_are_configured(
+async def test_the_first_setup_builds_the_index(
     hass: HomeAssistant,
     mock_index: AsyncMock,
     mock_curlbus: AsyncMock,
     mock_card_registration: None,
     config_entry: MockConfigEntry,
 ) -> None:
-    """Bus timetables are only stored for stops the build is told about.
-
-    Without this the documented fallback -- add the stop, get a timetable when
-    curlbus cannot answer for it -- silently never happens.
-    """
     mock_index.available = False
     mock_index.async_load = AsyncMock(return_value=False)
     config_entry.add_to_hass(hass)
@@ -482,29 +516,23 @@ async def test_the_build_is_told_which_stops_are_configured(
     await hass.async_block_till_done()
 
     mock_index.async_refresh.assert_awaited()
-    assert mock_index.async_refresh.await_args.args[0] == frozenset({21023})
 
 
-async def test_adding_a_stop_asks_the_index_to_catch_up(
-    hass: HomeAssistant,
-    mock_index: AsyncMock,
-    mock_curlbus: AsyncMock,
-    mock_card_registration: None,
-    config_entry: MockConfigEntry,
+async def test_adding_a_stop_never_touches_the_index_build(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, mock_index: AsyncMock
 ) -> None:
-    """The feed does not change when a stop is added, so nothing else would."""
-    config_entry.add_to_hass(hass)
-    assert await async_setup_component(hass, DOMAIN, {})
-    await hass.async_block_till_done()
+    """שורש הבעיה: כל תחנה שנוספה גררה הורדה ובנייה מחדש."""
+    mock_index.async_schedule_refresh.reset_mock()
     mock_index.async_refresh.reset_mock()
 
     hass.config_entries.async_add_subentry(
-        config_entry, ConfigSubentry(**stop_subentry(35962))
+        loaded_entry, ConfigSubentry(**stop_subentry(35962))
     )
     await hass.async_block_till_done()
 
-    mock_index.async_refresh.assert_awaited()
-    assert 35962 in mock_index.async_refresh.await_args.args[0]
+    assert len(loaded_entry.runtime_data) == 2
+    mock_index.async_schedule_refresh.assert_not_called()
+    mock_index.async_refresh.assert_not_awaited()
 
 
 async def test_a_rebuild_does_not_empty_the_board_it_cannot_look_up(

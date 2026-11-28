@@ -67,7 +67,7 @@ async def test_the_fix_flow_rebuilds_and_closes_the_issue(
     result = await _run_fix_flow(hass)
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_index.async_refresh.await_args.args[1] is True  # forced
+    assert mock_index.async_refresh.await_args.args[0] is True  # forced
     assert issue_registry.async_get_issue(DOMAIN, ISSUE_INDEX_FAILED) is None
 
 
@@ -77,7 +77,7 @@ async def test_a_fix_that_fails_says_so_and_leaves_the_issue_open(
     mock_index: AsyncMock,
     issue_registry: ir.IssueRegistry,
 ) -> None:
-    async def failing(codes: frozenset[int], force: bool = False) -> bool:
+    async def failing(force: bool = False) -> bool:
         mock_index.last_error = "No space left on device"
         return False
 

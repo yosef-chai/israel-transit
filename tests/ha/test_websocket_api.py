@@ -16,14 +16,14 @@ from custom_components.israel_transit.api import (
     RouteStop,
     Stop,
 )
-from custom_components.israel_transit.const import DATA_CLIENTS, DOMAIN
+from custom_components.israel_transit.const import DOMAIN
 
 from .common import (
     MockConfigEntry,
     WebSocketGenerator,
     async_fire_time_changed,
 )
-from .conftest import DANKAL, STOP, TRAM_ROUTE, stop_subentry
+from .conftest import DANKAL, STOP, TRAM_ROUTE, make_arrival, stop_subentry
 
 
 async def test_search_stops_backs_the_visual_editor(
@@ -317,40 +317,28 @@ async def test_a_stop_whose_first_read_failed_is_fetched_rather_than_crashed_on(
     assert result["result"]["stop"]["code"] == DANKAL.code
 
 
-async def test_a_card_only_stop_gets_its_timetable_indexed(
+async def test_a_card_only_stop_has_its_timetable_without_a_build(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,
     loaded_entry: MockConfigEntry,
     mock_index: AsyncMock,
     mock_curlbus: AsyncMock,
 ) -> None:
-    """A card names a stop code directly, with no subentry behind it.
-
-    Timetables are only stored for the stops the build is told about, so
-    without this a stop SIRI cannot answer for shows an empty board forever:
-    no real-time, and no timetable to fall back on.
-    """
+    """A card names a stop code directly, with no subentry behind it."""
     mock_curlbus.arrivals.side_effect = IsraelTransitError("curlbus HTTP 500")
     mock_index.async_stop.return_value = DANKAL
-    mock_index.indexed_stops = frozenset()
-    mock_index.async_refresh.reset_mock()
+    mock_index.async_departures.return_value = [make_arrival(5, realtime=False)]
+    mock_index.async_schedule_refresh.reset_mock()
     client = await hass_ws_client(hass)
 
     await client.send_json_auto_id({"type": f"{DOMAIN}/stop", "stop_code": DANKAL.code})
     result = await client.receive_json()
 
     assert result["success"], result.get("error")
-    assert result["result"]["arrivals"] == []
-    clients = hass.data[DOMAIN][DATA_CLIENTS]
-    assert DANKAL.code in clients.stops.codes
-
-    # Past both the delay that batches a dashboard's cards into one build and
-    # the registry's delayed save, so neither is left pending.
+    assert len(result["result"]["arrivals"]) == 1
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=61))
     await hass.async_block_till_done()
-
-    mock_index.async_refresh.assert_awaited()
-    assert DANKAL.code in mock_index.async_refresh.await_args.args[0]
+    mock_index.async_schedule_refresh.assert_not_called()
 
 
 async def test_the_board_cache_does_not_mix_rail_destinations(

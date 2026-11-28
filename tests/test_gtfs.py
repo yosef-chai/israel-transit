@@ -15,12 +15,11 @@ from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 from conftest import PACKAGE
+from legacy_fixture import SCHEMA as LEGACY_SCHEMA
 
 gtfs = importlib.import_module(f"{PACKAGE}.gtfs")
 
 IL = timezone(timedelta(hours=3))
-# שמות העמודות במפורש, כך ש-seq החדשה נשארת NULL בשורות הבדיקה.
-_DEP_COLS = "(stop_code, route_id, service_id, arrival_sec, trip_idx)"
 
 
 # --- line decoding ----------------------------------------------------------
@@ -171,6 +170,83 @@ def test_central_directory_reads_zip64_sizes_from_the_extra_field():
     )
 
 
+def test_a_member_beyond_four_gigabytes_is_read_from_the_extra_field():
+    directory = _central_directory_entry(
+        b"stop_times.txt", 5 << 30, 6 << 30, 7 << 30, zip64=True
+    )
+    member = gtfs.parse_central_directory(b"", directory)["stop_times.txt"]
+    assert (member.compress_size, member.file_size, member.header_offset) == (
+        5 << 30,
+        6 << 30,
+        7 << 30,
+    )
+
+
+def test_a_truncated_directory_is_an_error():
+    directory = _central_directory_entry(b"stop_times.txt", 5, 6, 7, zip64=True)
+    with pytest.raises(gtfs.GtfsError, match="truncated"):
+        gtfs.parse_central_directory(b"", directory[:-4])
+
+
+def _deflated(payload: bytes) -> bytes:
+    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return compressor.compress(payload) + compressor.flush()
+
+
+def _member(payload: bytes, **changes: int):
+    values = {
+        "compress_size": len(_deflated(payload)),
+        "file_size": len(payload),
+        "header_offset": 0,
+        "crc32": zlib.crc32(payload),
+    }
+    return gtfs.ZipMember(name="stops.txt", **{**values, **changes})
+
+
+def test_a_checked_member_is_inflated_in_bounded_pieces():
+    payload = b"\0" * (5 * gtfs._INFLATE_CHUNK + 7)
+    pieces = list(gtfs.inflate([_deflated(payload)], _member(payload)))
+    assert b"".join(pieces) == payload
+    assert max(map(len, pieces)) <= gtfs._INFLATE_CHUNK
+
+
+@pytest.mark.parametrize(
+    ("blob", "changes", "message"),
+    [
+        (_deflated(b"x" * 100), {"crc32": 1}, "checksum"),
+        (_deflated(b"x" * 100), {"file_size": 101}, "checksum"),
+        (_deflated(b"x" * 100), {"file_size": 10}, "larger"),
+        (_deflated(bytes(range(256)) * 9)[:-9], {"file_size": 2304}, "truncated"),
+        (b"\xff" * 64, {}, "corrupt"),
+    ],
+    ids=["crc", "short", "long", "truncated", "corrupt"],
+)
+def test_a_damaged_member_is_a_gtfs_error(blob, changes, message):
+    with pytest.raises(gtfs.GtfsError, match=message):
+        list(gtfs.inflate([blob], _member(b"x" * 100, **changes)))
+
+
+@pytest.mark.parametrize("value", ["999999999:00:00", "-1:00:00"])
+def test_an_absurd_time_is_dropped(value):
+    assert gtfs._seconds(value) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("0", 0),
+        ("", -1),
+        ("-5", -1),
+        ("12.6", 13),
+        ("1e400", -1),
+        ("nan", -1),
+        ("9" * 30, -1),
+    ],
+)
+def test_a_distance_is_metres_or_minus_one(text, expected):
+    assert gtfs._dist_value(text) == expected
+
+
 def test_an_empty_directory_is_an_error():
     with pytest.raises(gtfs.GtfsError):
         gtfs.parse_central_directory(b"", b"")
@@ -203,12 +279,60 @@ def test_a_missing_end_record_is_an_error():
 # --- querying the index -----------------------------------------------------
 
 
-@pytest.fixture
-def index() -> sqlite3.Connection:
-    """A tiny index: one stop, two routes, a weekday and a Saturday service."""
-    connection = sqlite3.connect(":memory:")
+def _connect(legacy: bool = False) -> sqlite3.Connection:
+    connection = sqlite3.connect(":memory:", factory=gtfs.IndexConnection)
     connection.row_factory = sqlite3.Row
-    connection.executescript(gtfs._SCHEMA)
+    connection.executescript(LEGACY_SCHEMA if legacy else gtfs._SCHEMA)
+    connection.schema = 5 if legacy else gtfs.SCHEMA_VERSION
+    return connection
+
+
+def _depart(
+    connection,
+    route: int,
+    service: int,
+    sec: int,
+    origin: int | None = None,
+    dest: int | None = None,
+    dep: int | None = None,
+) -> None:
+    """נסיעה אחת שעוברת ב-35962, בסכמה של החיבור הזה."""
+    if connection.schema < gtfs.PROFILE_SCHEMA:
+        idx = connection.execute("SELECT COUNT(*) FROM departures").fetchone()[0]
+        connection.execute(
+            "INSERT INTO departures (stop_code, route_id, service_id, arrival_sec,"
+            " trip_idx) VALUES (35962,?,?,?,?)",
+            (route, service, sec, idx),
+        )
+        if origin is not None:
+            connection.execute(
+                "INSERT INTO trips (trip_idx, origin_sec, dest_code) VALUES (?,?,?)",
+                (idx, origin, dest),
+            )
+        return
+    idx = connection.execute("SELECT COUNT(*) FROM trips").fetchone()[0]
+    connection.execute(
+        "INSERT INTO profiles VALUES (?,?,?,?)",
+        (
+            idx,
+            int(origin is not None),
+            origin - sec if origin is not None else None,
+            dest,
+        ),
+    )
+    connection.execute(
+        "INSERT INTO profile_stops VALUES (?,0,1,35962,0,?,-1,0,0)",
+        (idx, (dep - sec) if dep is not None else 0),
+    )
+    connection.execute(
+        "INSERT INTO trips VALUES (?,?,?,?,?,NULL)", (idx, idx, sec, route, service)
+    )
+
+
+@pytest.fixture(params=[False, True], ids=["profiles", "legacy"])
+def index(request) -> sqlite3.Connection:
+    """A tiny index: one stop, two routes, a weekday and a Saturday service."""
+    connection = _connect(legacy=request.param)
     connection.execute(
         "INSERT INTO stops VALUES (35962,'הקוממיות','בת ים',32.01,34.75,'אנה פרנק')"
     )
@@ -227,19 +351,11 @@ def index() -> sqlite3.Connection:
             (2, 0b1000000, 20260101, 20261231),  # Saturday only
         ],
     )
-    connection.executemany(
-        f"INSERT INTO departures {_DEP_COLS} VALUES (?,?,?,?,?)",
-        [
-            (35962, 34447, 1, 12 * 3600, 1),  # 12:00 on a weekday
-            (35962, 34447, 1, 12 * 3600 + 600, 2),  # 12:10
-            (35962, 34447, 2, 12 * 3600 + 300, 3),  # 12:05, Saturdays only
-            (35962, 960, 1, 25 * 3600, 4),  # 01:00 the following morning
-        ],
-    )
-    connection.executemany(
-        "INSERT INTO trips (trip_idx, origin_sec, dest_code) VALUES (?,?,?)",
-        [(1, 11 * 3600 + 40 * 60, 36307), (4, 24 * 3600 + 30 * 60, 21023)],
-    )
+    # 12:00 on a weekday, 12:10, 12:05 on Saturdays, and 01:00 the next morning.
+    _depart(connection, 34447, 1, 12 * 3600, 11 * 3600 + 40 * 60, 36307)
+    _depart(connection, 34447, 1, 12 * 3600 + 600)
+    _depart(connection, 34447, 2, 12 * 3600 + 300)
+    _depart(connection, 960, 1, 25 * 3600, 24 * 3600 + 30 * 60, 21023)
     return connection
 
 
@@ -328,9 +444,7 @@ def test_an_unknown_stop_returns_nothing(index):
 
 
 def test_results_are_sorted_across_both_service_days(index):
-    index.execute(
-        f"INSERT INTO departures {_DEP_COLS} VALUES (35962,34447,1,?,9)", (26 * 3600,)
-    )
+    _depart(index, 34447, 1, 26 * 3600)
     rows = _window(index, datetime(2026, 8, 31, 0, 30, tzinfo=IL), hours=3)
     assert [row.when for row in rows] == sorted(row.when for row in rows)
 
@@ -344,9 +458,7 @@ def test_the_window_reaches_back_for_a_late_trip(index):
 
 def test_a_trip_just_after_midnight_on_the_next_service_day_is_found(index):
     """בפורמט הישן נסיעה של 00:30 שייכת ליום השירות של מחר."""
-    index.execute(
-        f"INSERT INTO departures {_DEP_COLS} VALUES (35962,34447,1,?,9)", (30 * 60,)
-    )
+    _depart(index, 34447, 1, 30 * 60)
     # 2026-08-30 is a Sunday; 23:00 Sunday looks ahead into Monday's 00:30.
     rows = _window(index, datetime(2026, 8, 30, 23, 0, tzinfo=IL), hours=2)
     assert [row.when.strftime("%Y-%m-%d %H:%M") for row in rows] == [
@@ -383,19 +495,14 @@ def test_a_service_in_both_tables_is_not_returned_twice(index):
 
 def test_a_feed_with_only_calendar_dates_is_read():
     """בפורמט החדש אין calendar.txt, ו-service_id הוא התאריך עצמו."""
-    connection = sqlite3.connect(":memory:")
-    connection.row_factory = sqlite3.Row
-    connection.executescript(gtfs._SCHEMA)
+    connection = _connect()
     connection.execute(
         "INSERT INTO routes (route_id, short_name, long_name, agency, route_type,"
         " headsign) VALUES (34446, '1', 'בת ים - פתח תקווה', 'תבל', '0', '')"
     )
     connection.execute("INSERT INTO calendar_dates VALUES (20260830, 20260830, 1)")
     # 27:30 של יום השירות שמתחיל ב-04:00: 03:30 בבוקר שלמחרת.
-    connection.execute(
-        f"INSERT INTO departures {_DEP_COLS} VALUES (35962, 34446, 20260830, ?, 1)",
-        (27 * 3600 + 1800,),
-    )
+    _depart(connection, 34446, 20260830, 27 * 3600 + 1800)
     rows = gtfs.departures_at(
         connection,
         35962,
@@ -403,6 +510,45 @@ def test_a_feed_with_only_calendar_dates_is_read():
         datetime(2026, 8, 31, 4, 0, tzinfo=IL),
     )
     assert [row.when.strftime("%Y-%m-%d %H:%M") for row in rows] == ["2026-08-31 03:30"]
+
+
+@pytest.fixture
+def midnight() -> sqlite3.Connection:
+    """v4: רכבת לפי יום קלנדרי, ואוטובוס לפי יום שירות שנגמר ב-03:59."""
+    connection = _connect()
+    connection.executemany(
+        "INSERT INTO routes (route_id, short_name, route_type) VALUES (?,?,?)",
+        [(1, "רכבת", "2"), (2, "36", "3")],
+    )
+    for day in (20260830, 20260831):
+        connection.execute("INSERT INTO calendar_dates VALUES (?,?,1)", (day, day))
+        # רכבת שיצאה ב-23:45 ומגיעה ב-24:30, רכבת של 00:30, ואוטובוס של 24:30.
+        _depart(connection, 1, day, 24 * 3600 + 1800, 23 * 3600 + 2700, 1)
+        _depart(connection, 1, day, 30 * 60, 30 * 60, 1)
+        _depart(connection, 2, day, 24 * 3600 + 1800, 24 * 3600 + 1800, 1)
+    return connection
+
+
+def test_each_trip_around_midnight_is_found_exactly_once(midnight):
+    start = datetime(2026, 8, 31, 0, 15, tzinfo=IL)
+    rows = gtfs.departures_at(midnight, 35962, start, start + timedelta(minutes=30))
+
+    assert sorted((r.row["short_name"], r.origin.strftime("%H:%M")) for r in rows) == [
+        ("36", "00:30"),
+        ("רכבת", "00:30"),
+        ("רכבת", "23:45"),
+    ]
+    assert {r.when.strftime("%d %H:%M") for r in rows} == {"31 00:30"}
+
+
+def test_a_train_waiting_at_the_platform_is_still_the_next_one(midnight):
+    """הגעה 08:00, יציאה 08:04: ב-08:02 היא עוד הנסיעה הבאה."""
+    _depart(midnight, 1, 20260831, 8 * 3600, dep=8 * 3600 + 240)
+    now = datetime(2026, 8, 31, 8, 2, tzinfo=IL)
+
+    found = gtfs.next_scheduled(midnight, 35962, now, now + timedelta(hours=1))
+
+    assert found is not None and found.eta.strftime("%H:%M") == "08:00"
 
 
 # --- daylight saving time ---------------------------------------------------
@@ -422,9 +568,7 @@ def test_the_service_day_starts_at_noon_minus_twelve_hours():
 
 def test_a_morning_time_on_the_spring_change_is_wall_clock_correct(index):
     index.execute("INSERT INTO calendar_dates VALUES (1, 20260327, 1)")
-    index.execute(
-        f"INSERT INTO departures {_DEP_COLS} VALUES (35962,34447,1,?,9)", (8 * 3600,)
-    )
+    _depart(index, 34447, 1, 8 * 3600)
     start = datetime(2026, 3, 27, 7, 30, tzinfo=JERUSALEM)
     rows = gtfs.departures_at(index, 35962, start, start + timedelta(hours=1))
     assert [row.when.strftime("%H:%M %z") for row in rows] == ["08:00 +0300"]
@@ -433,10 +577,8 @@ def test_a_morning_time_on_the_spring_change_is_wall_clock_correct(index):
 def test_the_repeated_hour_on_the_autumn_change_resolves_by_offset(index):
     """ב-25.10 השעה 01:00-01:59 קיימת פעמיים. GTFS סופר שניות מנקודת האפס."""
     index.execute("INSERT INTO calendar_dates VALUES (1, 20261025, 1)")
-    index.executemany(
-        f"INSERT INTO departures {_DEP_COLS} VALUES (35962,34447,1,?,9)",
-        [(30 * 60,), (90 * 60,)],
-    )
+    _depart(index, 34447, 1, 30 * 60)
+    _depart(index, 34447, 1, 90 * 60)
     start = datetime(2026, 10, 25, 0, 0, tzinfo=JERUSALEM)
     rows = gtfs.departures_at(index, 35962, start, start + timedelta(hours=3))
     assert [row.when.utcoffset() for row in rows] == [

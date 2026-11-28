@@ -292,7 +292,7 @@ async def test_the_first_stop_can_be_added_while_the_index_is_still_building(
     """
     release = asyncio.Event()
 
-    async def _build(_codes: frozenset[int], _force: bool = False) -> bool:
+    async def _build(_force: bool = False) -> bool:
         await release.wait()
         mock_index.available = True
         return True
@@ -321,6 +321,33 @@ async def test_the_first_stop_can_be_added_while_the_index_is_still_building(
     result = await hass.config_entries.subentries.async_configure(result["flow_id"])
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
+
+
+async def test_closing_the_dialog_does_not_stop_the_build(
+    hass: HomeAssistant, mock_index: AsyncMock, config_entry: MockConfigEntry
+) -> None:
+    release = asyncio.Event()
+
+    async def _build(_force: bool = False) -> bool:
+        await release.wait()
+        mock_index.available = True
+        return True
+
+    mock_index.available = False
+    mock_index.async_load = AsyncMock(return_value=False)
+    mock_index.async_refresh = AsyncMock(side_effect=_build)
+    assert await async_setup_component(hass, DOMAIN, {})
+    config_entry.add_to_hass(hass)
+    result = await _add_stop(hass, config_entry)
+    building = mock_index.build_task
+
+    hass.config_entries.subentries.async_abort(result["flow_id"])
+    await asyncio.sleep(0)
+    assert not building.done()
+
+    release.set()
+    assert await building is True
+    await hass.async_block_till_done()
 
 
 async def test_a_build_that_failed_says_so_instead_of_offering_a_search(
@@ -366,7 +393,7 @@ async def test_a_stop_can_be_added_after_the_index_was_removed_with_an_entry(
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
 
-    async def _rebuild(_codes: frozenset[int], _force: bool = False) -> bool:
+    async def _rebuild(_force: bool = False) -> bool:
         mock_index.available = True
         return True
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
@@ -28,8 +28,6 @@ from custom_components.israel_transit.const import (
 )
 
 from .common import MockConfigEntry
-
-StopCodes = frozenset[int] | Callable[[], frozenset[int]]
 
 STOP = Stop(code=21023, name="ת. רכבת השלום", city="תל אביב יפו", lat=32.07, lon=34.79)
 DANKAL = Stop(code=35962, name="הקוממיות", city="בת ים", lat=32.01, lon=34.75)
@@ -83,12 +81,13 @@ def mock_index() -> Generator[AsyncMock]:
         index = factory.return_value
         index.available = True
         index.building = False
-        # autospec הופך property ל-Mock, ו-Mock לא ניתן לאיטרציה ולא ל-in.
-        index.indexed_stops = frozenset({STOP.code})
-        index.last_build = {"stops": 35302, "departures": 182891}
+        index.covers = Mock(return_value=True)
+        index.schema = 6
+        index.last_build = {"stops": 35302, "trips": 437713}
         index.last_error = None
         index.async_load = AsyncMock(return_value=True)
         index.async_close = AsyncMock()
+        index.async_discard = AsyncMock()
         index.async_refresh = AsyncMock(return_value=False)
         _schedule_like_the_real_index(index)
         index.async_stop = AsyncMock(return_value=STOP)
@@ -110,19 +109,22 @@ def _schedule_like_the_real_index(index: AsyncMock) -> None:
     every flow waiting on a build nobody started.
     """
 
-    async def _run(codes: frozenset[int], force: bool = False) -> bool:
+    async def _run(force: bool) -> bool:
         try:
-            return bool(await index.async_refresh(codes, force))
+            return bool(await index.async_refresh(force))
         finally:
             index.build_task = None
 
-    def _schedule(codes: StopCodes, force: bool = False) -> asyncio.Task[bool]:
-        # GtfsIndex האמיתי מקבל גם פונקציה ופותח אותה בתוך async_refresh, כדי
-        # שתחנות שנוספו בזמן ההמתנה ייכנסו לאותה בנייה.
-        wanted = codes() if callable(codes) else codes
-        index.build_task = asyncio.get_running_loop().create_task(_run(wanted, force))
+    def _schedule(force: bool = False) -> asyncio.Task[bool]:
+        if index.build_task is None or force:
+            index.build_task = asyncio.get_running_loop().create_task(_run(force))
         return index.build_task
 
+    def _ensure() -> None:
+        if not index.available:
+            index.async_schedule_refresh()
+
+    index.async_ensure = Mock(side_effect=_ensure)
     index.build_task = None
     index.async_schedule_refresh = Mock(side_effect=_schedule)
 

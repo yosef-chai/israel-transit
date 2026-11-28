@@ -21,7 +21,7 @@ from custom_components.israel_transit.const import (
 )
 
 from .common import MockConfigEntry
-from .conftest import DANKAL, STOP, stop_device
+from .conftest import DANKAL, STOP, make_arrival, stop_device
 
 
 def _stop_device_id(hass: HomeAssistant) -> str:
@@ -125,13 +125,13 @@ async def test_rebuild_timetable_forces_a_build(
     await hass.services.async_call(DOMAIN, SERVICE_REBUILD_TIMETABLE, {}, blocking=True)
 
     mock_index.async_refresh.assert_awaited_once()
-    assert mock_index.async_refresh.await_args.args[1] is True  # force
+    assert mock_index.async_refresh.await_args.args[0] is True  # force
 
 
 async def test_rebuild_timetable_reports_a_build_that_failed(
     hass: HomeAssistant, loaded_entry: MockConfigEntry, mock_index: AsyncMock
 ) -> None:
-    async def failing(codes: frozenset[int], force: bool = False) -> bool:
+    async def failing(force: bool = False) -> bool:
         mock_index.last_error = "GTFS feed unreachable"
         return False
 
@@ -150,7 +150,7 @@ async def test_rebuild_timetable_refuses_to_start_a_second_build(
 ) -> None:
     release = asyncio.Event()
 
-    async def slow(codes: frozenset[int], force: bool = False) -> bool:
+    async def slow(force: bool = False) -> bool:
         await release.wait()
         return True
 
@@ -190,6 +190,29 @@ async def test_get_arrivals_from_an_unknown_stop_code_is_a_validation_error(
 
 
 # --- what the automation editor reads --------------------------------------
+
+
+async def test_get_arrivals_on_a_new_stop_answers_without_a_build(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+) -> None:
+    mock_curlbus.arrivals.side_effect = IsraelTransitError("curlbus HTTP 500")
+    mock_index.async_stop.return_value = DANKAL
+    mock_index.async_departures.return_value = [make_arrival(5, realtime=False)]
+    mock_index.async_schedule_refresh.reset_mock()
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "get_arrivals",
+        {"stop_code": DANKAL.code},
+        blocking=True,
+        return_response=True,
+    )
+
+    assert len(response["arrivals"]) == 1
+    mock_index.async_schedule_refresh.assert_not_called()
 
 
 async def test_every_action_trigger_and_condition_has_a_description(

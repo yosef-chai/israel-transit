@@ -81,9 +81,8 @@ async def async_get_config_entry_diagnostics(
             "coverage_end": index.coverage_end.isoformat()
             if index and index.coverage_end
             else None,
-            # התחנות שיש להן לוח זמנים מול אלה שמבקשים אותו: פער מסביר לוח ריק.
-            "indexed_stops": sorted(index.indexed_stops) if index else [],
-            "card_stops": sorted(clients.stops.codes) if clients else [],
+            "schema": index.schema if index else None,
+            "built": index.built if index else None,
         },
         "open_bus": _open_bus_diagnostics(clients),
     }

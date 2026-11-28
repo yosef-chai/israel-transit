@@ -15,10 +15,10 @@ SUBENTRY_TYPE_STOP: Final = "stop"
 CURLBUS_BASE: Final = "https://curlbus.app"
 # Ministry of Transport GTFS, mirrored by Hasadna. Fresh, CORS-enabled, complete.
 STRIDE_BASE: Final = "https://open-bus-stride-api.hasadna.org.il"
-# The Ministry of Transport GTFS feed: 154 MB, served with range support.
+# The Ministry of Transport GTFS feed: about 170 MB, served with range support.
 GTFS_URL: Final = "https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
 GTFS_DB_FILENAME: Final = "gtfs.sqlite"
-# The Ministry republishes weekly; checking daily costs one tiny request.
+# משרד התחבורה מפרסם מדי לילה (מסמך המפתחים, 09.2026). הבדיקה היא בקשה זעירה.
 GTFS_CHECK_INTERVAL_HOURS: Final = 24
 
 # Israel Railways. Key is public, taken from rail.co.il's own main.js bundle.
@@ -109,17 +109,10 @@ INDEX_RETRY_DELAYS: Final = (
     timedelta(hours=24),
 )
 
-# --- Stops the dashboard asks about -----------------------------------------
-# תחנות שכרטיס שאל עליהן נכנסות לאינדקס כמו תחנות מוגדרות. הגג והתיישנות שומרים
-# על הרשימה קטנה, כי כל תחנה בה מוסיפה שורות לוח זמנים לכל בנייה של האינדקס.
-MAX_REMEMBERED_STOPS: Final = 40
-REMEMBERED_STOP_MAX_AGE: Final = 30 * 24 * 3600.0
-STOP_REGISTRY_SAVE_DELAY: Final = 30
-# בנייה מחדש עולה הורדה של כ-150MB, ולוח מחוונים נטען עם כל הכרטיסים יחד --
-# ההמתנה הקצרה אוספת את כולם לבנייה אחת.
-NEW_STOP_INDEX_DELAY: Final = 20
-# גג לניסיונות חוזרים כשהבנייה נכשלת: אחרת כל רענון של כרטיס היה מזמין עוד אחת.
-TIMETABLE_REQUEST_COOLDOWN: Final = 1800.0
+# אינדקס שנמצא פגום נבנה מיד; פגיעה נוספת בתוך הזמן הזה ממתינה כמו כישלון.
+INDEX_CORRUPT_WINDOW: Final = timedelta(hours=24)
+# גודל סביר לאינדקס, כשעוד אין אחד למדוד לפיו כמה מקום הבנייה צריכה.
+INDEX_MIN_FREE_BYTES: Final = 100 * 1024 * 1024
 
 # --- Adaptive polling -------------------------------------------------------
 # תחנה בלי שום נסיעה בשעות הקרובות (לילה, שבת, חג) נשאלת לכל היותר פעם ברבע

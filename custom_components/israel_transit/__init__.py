@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -36,6 +35,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
@@ -127,8 +127,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     clients = Clients(hass)
     domain_data[DATA_CLIENTS] = clients
     alerts = domain_data[DATA_ALERTS] = ArrivalAlerts(hass, clients)
-    # התחנות שכרטיסים שאלו עליהן בהרצות קודמות, כדי שהאינדקס ייבנה איתן מראש.
-    await clients.stops.async_load()
+    await _async_remove_card_stops(hass)
     async_register_websocket(hass)
     _async_register_actions(hass)
     await _async_register_card(hass)
@@ -138,7 +137,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _async_close(_event: Any) -> None:
         cancel_check()
         alerts.async_shutdown()
-        clients.async_cancel_pending()
+        clients.index.async_shutdown()
         await clients.index.async_close()
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_close)
@@ -179,9 +178,9 @@ async def async_setup_entry(
 
     entry.runtime_data = coordinators
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    # Every stop the entry sets up passes through here, so a new one gets its
-    # timetable now rather than at the next daily check.
-    _async_index_check(hass)
+    # האינדקס נמחק עם ההסרה, ולכן הוספה מחדש בלי הפעלה מחדש צריכה לבנות אותו.
+    # תחנה שנוספה לא צריכה כלום: האינדקס מכסה את כולן.
+    hass.data[DOMAIN][DATA_CLIENTS].index.async_ensure()
     return True
 
 
@@ -222,30 +221,23 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     clients: Clients | None = hass.data.get(DOMAIN, {}).get(DATA_CLIENTS)
     if clients is None:
         return
-    await clients.index.async_close()
-    await hass.async_add_executor_job(
-        shutil.rmtree, Path(hass.config.path(DOMAIN)), True
-    )
+    await clients.index.async_discard()
     _LOGGER.debug("Removed the local GTFS index")
 
 
 async def _async_reload_entry(
     hass: HomeAssistant, entry: IsraelTransitConfigEntry
 ) -> None:
-    """A stop was added, removed or edited; its entities follow from that.
-
-    The reload sets the entry up again, which checks the index for the new
-    set of stops (see async_setup_entry).
-    """
+    """A stop was added, removed or edited; its entities follow from that."""
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-@callback
-def _async_index_check(hass: HomeAssistant) -> None:
-    """Bring the index up to date with the feed and the configured stops."""
-    clients: Clients | None = hass.data.get(DOMAIN, {}).get(DATA_CLIENTS)
-    if clients is not None:
-        clients.index.async_schedule_refresh(clients.async_stop_codes)
+async def _async_remove_card_stops(hass: HomeAssistant) -> None:
+    """מוחק את רשימת התחנות של גרסאות קודמות, שבנו לוח זמנים רק לפיה."""
+    try:
+        await Store[dict[str, Any]](hass, 1, f"{DOMAIN}.card_stops").async_remove()
+    except OSError as err:
+        _LOGGER.debug("Could not remove the old list of card stops: %s", err)
 
 
 async def _async_prepare_index(hass: HomeAssistant, clients: Clients) -> CALLBACK_TYPE:
@@ -254,17 +246,19 @@ async def _async_prepare_index(hass: HomeAssistant, clients: Clients) -> CALLBAC
     This belongs to the integration rather than to a stop, because the config
     flow searches the stop table: an index that only appeared once a stop
     existed would leave no way to add the first one. Building it downloads
-    about 150 MB, so it runs as a background task and the config flow waits on
+    about 170 MB, so it runs as a background task and the config flow waits on
     that task instead of failing.
     """
     if not await clients.index.async_load():
         _LOGGER.info("Building the local GTFS index for the first time")
 
     @callback
-    def _async_check(_now: Any = None) -> None:
-        _async_index_check(hass)
+    def _async_check(_now: Any) -> None:
+        # אחרי הסרה, בלי הפעלה מחדש, אין למי לעדכן את לוח הזמנים.
+        if hass.config_entries.async_entries(DOMAIN):
+            clients.index.async_schedule_refresh()
 
-    _async_check()
+    clients.index.async_schedule_refresh()
     return async_track_time_interval(
         hass, _async_check, timedelta(hours=GTFS_CHECK_INTERVAL_HOURS)
     )
@@ -451,9 +445,8 @@ async def async_service_board(
     לפנות ל-curlbus מעבר למה שכבר נשלף.
     """
     clients = _clients(hass)
-    clients.async_note_stop(stop_code)
     try:
-        data = await async_stop_board(hass, stop_code, rail_destination)
+        return await async_stop_board(hass, stop_code, rail_destination)
     except IsraelTransitError as err:
         placeholders = {"stop_code": str(stop_code), "error": str(err)}
         if clients.index.available and not clients.rebuilding:
@@ -469,9 +462,6 @@ async def async_service_board(
             translation_key="stop_unavailable",
             translation_placeholders=placeholders,
         ) from err
-    if data.realtime_error and not data.arrivals:
-        clients.async_request_timetable(stop_code)
-    return data
 
 
 @callback

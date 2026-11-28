@@ -189,10 +189,7 @@ async def ws_stop(
     msg: dict[str, Any],
 ) -> None:
     """The arrival board for any stop, configured as an entry or not."""
-    # כרטיס שמבקש תחנה הוא הסימן היחיד שהיא בשימוש, ולכן גם מה שמכניס אותה
-    # לאינדקס לוחות הזמנים.
     clients = _clients(hass)
-    clients.async_note_stop(msg["stop_code"])
     try:
         data = await async_stop_board(
             hass, msg["stop_code"], msg.get("rail_destination")
@@ -207,8 +204,6 @@ async def ws_stop(
         )
         connection.send_error(msg["id"], code, str(err))
         return
-    if data.realtime_error and not data.arrivals:
-        clients.async_request_timetable(msg["stop_code"])
     connection.send_result(
         msg["id"],
         {

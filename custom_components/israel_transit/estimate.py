@@ -47,7 +47,7 @@ PACE_MIN_ELAPSED_S: Final = 300
 
 @dataclass(slots=True, frozen=True)
 class Profile:
-    """הזמנים המתוכננים של נסיעה אחת, מהמוצא ועד התחנה המבוקשת האחרונה בה."""
+    """הזמנים המתוכננים לאורך נסיעה, ביחס לנקודת אפס כלשהי שלה."""
 
     seqs: array[int]
     dists: array[int]
@@ -71,6 +71,11 @@ class Profile:
             p.frombytes(deps)
         if not len(s) == len(d) == len(a) == len(p):
             raise ValueError("profile arrays differ in length")
+        return cls.of(s, d, a, p)
+
+    @classmethod
+    def of(cls, s: array[int], d: array[int], a: array[int], p: array[int]) -> Profile:
+        """פרופיל ממערכי seq, מרחק, הגעה ויציאה באותו אורך."""
         vidx = tuple(i for i, value in enumerate(d) if value >= 0)
         valid = len(vidx) >= 2 and all(
             d[vidx[k]] <= d[vidx[k + 1]] for k in range(len(vidx) - 1)
@@ -153,11 +158,11 @@ def _locate(
     order = vehicle.order
     order_i = _order_index(profile, order) if order is not None else None
     if order is not None and order > profile.seqs[-1]:
-        # מעבר לסוף הפרופיל, שנגמר בתחנה המבוקשת האחרונה: עבר את כולן.
+        # מעבר לסוף הפרופיל: עבר את כל התחנות שבו.
         return EstimateResult("passed")
     dist = vehicle.dist if profile.dists_valid else None
     target_dist = profile.dists[target]
-    # עבר את התחנה לפי המרחק, לפני ההצלבה: הפרופיל קטוע אחרי התחנה.
+    # עבר את התחנה לפי המרחק, לפני ההצלבה: ייתכן שהתחנה היא סוף הפרופיל.
     if (
         dist is not None
         and target_dist >= 0

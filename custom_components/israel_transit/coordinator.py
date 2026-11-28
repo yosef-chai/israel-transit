@@ -13,14 +13,12 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from time import monotonic
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -42,17 +40,14 @@ from .const import (
     DOMAIN,
     IDLE_POLL_MAX,
     IDLE_WAKE_LEAD,
-    NEW_STOP_INDEX_DELAY,
     ROUTE_TYPE_RAIL,
     SPARSE_GAP,
     SPARSE_POLL,
-    TIMETABLE_REQUEST_COOLDOWN,
 )
 from .estimate import Profile, estimable, estimate_board
 from .index import GtfsIndex
 from .merge import merge_board
 from .open_bus import OpenBusClient, Snapshot
-from .stop_registry import StopRegistry
 
 SOURCE_CURLBUS = "curlbus"
 SOURCE_OPEN_BUS = "open_bus"
@@ -153,59 +148,6 @@ class Clients:
         self.rail = RailClient(session)
         self.open_bus = OpenBusClient(session, hass.async_add_executor_job)
         self.index = GtfsIndex(hass)
-        self.stops = StopRegistry(hass)
-        self._pending_index: CALLBACK_TYPE | None = None
-        # monotonic() מתחיל סמוך לאתחול המכונה, ולכן 0 היה חוסם את הבקשה הראשונה
-        # בחצי השעה הראשונה אחרי הפעלה.
-        self._last_timetable_request = -TIMETABLE_REQUEST_COOLDOWN
-
-    @callback
-    def async_note_stop(self, stop_code: int) -> None:
-        """מסמן תחנה שכרטיס שאל עליה, כדי שהבנייה הבאה תכלול את לוח הזמנים שלה.
-
-        זו הדרך היחידה שתחנה שהוגדרה רק בכרטיס, בלי תת-רשומה, נכנסת לאינדקס
-        בכלל -- ובלעדיה היא מציגה לוח ריק בכל פעם ש-SIRI לא עונה עליה.
-        """
-        self.stops.async_note(stop_code)
-
-    @callback
-    def async_request_timetable(self, stop_code: int) -> None:
-        """בונה את האינדקס מחדש עבור תחנה שנשארה בלי כלום להציג.
-
-        נקרא רק כשאין זמן אמת וגם אין לוח זמנים, ולכן תחנה ש-curlbus עונה עליה
-        כרגיל לא גוררת בנייה מחדש של 150MB.
-        """
-        if (
-            stop_code in self.index.indexed_stops
-            or self._pending_index is not None
-            # בנייה שכבר רצה תכלול את התחנה; בלי זה כל רענון של כרטיס היה מוסיף
-            # עוד משימה שממתינה על אותו מנעול.
-            or self.index.building
-        ):
-            return
-        # בנייה שנכשלה משאירה את התחנה בלי לוח, והכרטיס ישאל שוב בעוד חצי דקה.
-        now = monotonic()
-        if now - self._last_timetable_request < TIMETABLE_REQUEST_COOLDOWN:
-            return
-        self._last_timetable_request = now
-
-        @callback
-        def _async_build(_now: Any) -> None:
-            self._pending_index = None
-            self.index.async_schedule_refresh(self.async_stop_codes)
-
-        _LOGGER.info(
-            "Stop %s has neither real-time nor a timetable; indexing its timetable",
-            stop_code,
-        )
-        self._pending_index = async_call_later(
-            self.hass, NEW_STOP_INDEX_DELAY, _async_build
-        )
-
-    @callback
-    def async_stop_codes(self) -> frozenset[int]:
-        """נקרא בתוך הרענון עצמו, ולכן רואה גם תחנות שנוספו בזמן שהמתין בתור."""
-        return async_wanted_stop_codes(self.hass, self)
 
     @property
     def rebuilding(self) -> bool:
@@ -218,16 +160,10 @@ class Clients:
         :class:`IsraelTransitError` with the build's own error when it fails,
         so neither can report success for a build that did not happen.
         """
-        await self.index.async_schedule_refresh(self.async_stop_codes, force=True)
+        # סגירת הדיאלוג או ביטול האוטומציה לא עוצרים את הבנייה עצמה.
+        await asyncio.shield(self.index.async_schedule_refresh(force=True))
         if self.index.last_error:
             raise IsraelTransitError(self.index.last_error)
-
-    @callback
-    def async_cancel_pending(self) -> None:
-        self.index.async_cancel_retry()
-        if self._pending_index is not None:
-            self._pending_index()
-            self._pending_index = None
 
 
 @callback
@@ -239,12 +175,6 @@ def async_configured_stop_codes(hass: HomeAssistant) -> frozenset[int]:
         for subentry in entry.subentries.values()
         if CONF_STOP_CODE in subentry.data
     )
-
-
-@callback
-def async_wanted_stop_codes(hass: HomeAssistant, clients: Clients) -> frozenset[int]:
-    """כל התחנות שכדאי לשמור להן לוח זמנים: המוגדרות, ואלה שכרטיס שאל עליהן."""
-    return async_configured_stop_codes(hass) | clients.stops.codes
 
 
 @callback
@@ -331,9 +261,8 @@ async def async_fetch_stop(
         realtime_error=realtime_error,
         realtime_source=source,
     )
-    # רק לתחנה שלוח הזמנים המלא שלה באינדקס: באחרת לוח ריק לא אומר שאין שירות,
-    # כי האוטובוסים שלה בכלל לא נשמרו.
-    if not data.running() and stop_code in clients.index.indexed_stops:
+    # באינדקס ישן לוח ריק לא תמיד אומר שאין שירות: אולי הוא פשוט לא נשמר.
+    if not data.running() and clients.index.covers(stop_code):
         try:
             data.next_service = await clients.index.async_next_departure(stop_code)
         except IsraelTransitError as err:
