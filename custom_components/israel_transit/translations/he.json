@@ -25,6 +25,9 @@
             "query": "חיפוש"
           }
         },
+        "wait_index": {
+          "title": "חיפוש תחנה"
+        },
         "pick_stop": {
           "title": "בחירת תחנה",
           "data": {

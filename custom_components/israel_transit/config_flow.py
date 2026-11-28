@@ -132,7 +132,8 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
         self._matches: list[Stop] = []
         self._nearby: list[tuple[Stop, float]] | None = None
         self._stop: Stop | None = None
-        self._waiting = False
+        # השלב שממתין לאינדקס, וממשיכים אליו כשהבנייה נגמרת.
+        self._after_index: str | None = None
         self._built = False
 
     # -- shared plumbing ------------------------------------------------------
@@ -151,17 +152,12 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
         nothing to search. It downloads about 150 MB, which is a progress step
         rather than an error.
 
-        A flow showing progress may only move to progress or progress-done, so
-        finishing that handshake comes before anything else.
+        The wait is a step of its own (``wait_index``): Home Assistant tells the
+        frontend to reload a progress dialog only when the step id changes, so
+        a progress shown under ``user`` that finished back into ``user`` left
+        the dialog spinning after the index was ready.
         """
         index = self._index()
-
-        if self._waiting:
-            if (task := index.build_task) is not None:
-                return self._async_progress(step_id, task)
-            self._waiting = False
-            self._built = True
-            return self.async_show_progress_done(next_step_id=step_id)
 
         if index.available:
             return None
@@ -177,18 +173,30 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
         # No index, and nothing building one. That is a fresh install, or one
         # whose index went with a config entry the user removed: either way the
         # answer is to build it, not to report that there is nothing to search.
-        self._waiting = True
+        self._after_index = step_id
         task = index.build_task or index.async_schedule_refresh(
             self._clients().async_stop_codes
         )
-        return self._async_progress(step_id, task)
+        return self._async_progress(task)
 
-    def _async_progress(self, step_id: str, task: Any) -> SubentryFlowResult:
+    def _async_progress(self, task: Any) -> SubentryFlowResult:
         return self.async_show_progress(
-            step_id=step_id,
+            step_id="wait_index",
             progress_action="building_index",
             progress_task=task,
         )
+
+    async def async_step_wait_index(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Home Assistant calls this when the build task ends."""
+        index = self._index()
+        # רענון נוסף שנכנס לתור (תחנה, בדיקה יומית) לא סיבה להמשיך להמתין.
+        if not index.available and (task := index.build_task) is not None:
+            return self._async_progress(task)
+        self._built = True
+        assert self._after_index is not None
+        return self.async_show_progress_done(next_step_id=self._after_index)
 
     # -- adding a stop --------------------------------------------------------
 

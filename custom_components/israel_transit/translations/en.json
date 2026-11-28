@@ -25,6 +25,9 @@
             "query": "Search"
           }
         },
+        "wait_index": {
+          "title": "Find a stop"
+        },
         "pick_stop": {
           "title": "Choose a stop",
           "data": {

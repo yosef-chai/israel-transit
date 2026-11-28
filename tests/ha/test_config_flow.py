@@ -13,9 +13,13 @@ from unittest.mock import AsyncMock
 
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import (
+    EVENT_DATA_ENTRY_FLOW_PROGRESSED,
+    FlowResultType,
+)
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import async_capture_events
 
 from custom_components.israel_transit.api import IsraelTransitError, RouteInfo
 from custom_components.israel_transit.const import (
@@ -305,9 +309,15 @@ async def test_the_first_stop_can_be_added_while_the_index_is_still_building(
     result = await _add_stop(hass, config_entry)
     assert result["type"] is FlowResultType.SHOW_PROGRESS
     assert result["progress_action"] == "building_index"
+    # הממשק מרענן את החלון רק כשהאירוע הזה נשלח. בלעדיו הוא נשאר על "בונה..."
+    # לנצח, גם אחרי שהבנייה נגמרה.
+    progressed = async_capture_events(hass, EVENT_DATA_ENTRY_FLOW_PROGRESSED)
 
+    building = mock_index.build_task
     release.set()
+    await building
     await hass.async_block_till_done()
+    assert [e.data["flow_id"] for e in progressed] == [result["flow_id"]]
 
     result = await hass.config_entries.subentries.async_configure(result["flow_id"])
     assert result["type"] is FlowResultType.FORM

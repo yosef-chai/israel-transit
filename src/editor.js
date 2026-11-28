@@ -39,6 +39,35 @@ const TOGGLES = [
   ["show_clock", "editorShowClock"],
 ];
 
+// ערך שלא יופיע בתצורה, שעומד בבורר של HA במקום "ברירת מחדל" (ריק).
+const EMPTY_OPTION = "__default__";
+
+/**
+ * טוען את ha-selector של HA, כדי שהרשימות ייפתחו כמו בשאר הממשק.
+ *
+ * הוא נרשם בעצלות, רק כשעורך מובנה נטען. עורך כרטיס הישויות טוען אותו, וזו
+ * הדרך המקובלת לכרטיסים מותאמים. אם זה לא עובד, נשאר ה-select הרגיל.
+ */
+let selectorLoading;
+const loadSelector = () => {
+  if (customElements.get("ha-selector")) return Promise.resolve(false);
+  selectorLoading ??= (async () => {
+    try {
+      const helpers = await window.loadCardHelpers?.();
+      const card = await helpers?.createCardElement({ type: "entities", entities: [] });
+      await card?.constructor?.getConfigElement?.();
+      await Promise.race([
+        customElements.whenDefined("ha-selector"),
+        new Promise((resolve) => setTimeout(resolve, 5000)),
+      ]);
+    } catch {
+      // בלי HA (תצוגה מקדימה) או גרסה אחרת: ה-select הרגיל מספיק.
+    }
+    return Boolean(customElements.get("ha-selector"));
+  })();
+  return selectorLoading;
+};
+
 const stopSub = (stop) => [stop.street, stop.city, stop.code].filter(Boolean).join(" · ");
 
 export class IsraelTransitCardEditor extends LitElement {
@@ -537,6 +566,7 @@ export class IsraelTransitCardEditor extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     if (this._config?.stop_code && !this._stop) this._loadStop();
+    loadSelector().then((ready) => ready && this.requestUpdate());
   }
 
   disconnectedCallback() {
@@ -732,7 +762,31 @@ export class IsraelTransitCardEditor extends LitElement {
     return text ? html`<span class="hint" id=${id}>${text}</span>` : nothing;
   }
 
+  /** שדה מ-ha-selector של HA, או null כשהוא לא נטען (ואז השדה המקומי). */
+  _haField(label, helper, selector, value, onValue) {
+    if (!customElements.get("ha-selector")) return null;
+    return html`<div class="field">
+      <ha-selector
+        .hass=${this.hass}
+        .label=${label}
+        .helper=${helper}
+        .required=${false}
+        .value=${value}
+        .selector=${selector}
+        @value-changed=${(ev) => {
+          ev.stopPropagation();
+          onValue(ev.detail.value);
+        }}
+      ></ha-selector>
+    </div>`;
+  }
+
   _renderText(name, label, helper) {
+    // נשלח בכל הקשה, ולכן בלי trim: הוא היה מוחק את הרווח בין מילים.
+    const native = this._haField(label, helper, { text: {} }, this._config[name] ?? "", (v) =>
+      this._set(name, String(v ?? "")),
+    );
+    if (native) return native;
     const id = `it-${name}`;
     return html`<div class="field">
       <div class="control">
@@ -751,6 +805,14 @@ export class IsraelTransitCardEditor extends LitElement {
   }
 
   _renderNumber(name, label, min, max, helper) {
+    const native = this._haField(
+      label,
+      helper,
+      { number: { min, max, step: 1, mode: "box" } },
+      this._value[name],
+      (v) => this._setNumber(name, String(v ?? ""), min, max),
+    );
+    if (native) return native;
     const id = `it-${name}`;
     return html`<div class="field">
       <div class="control raised">
@@ -772,6 +834,23 @@ export class IsraelTransitCardEditor extends LitElement {
   }
 
   _renderSelect(name, label, options) {
+    // הרשימה הנפתחת של select רגיל היא של הדפדפן ולא נראית כמו HA.
+    // ערך ריק הוא "ברירת מחדל", וב-ha-select ריק פירושו "לא נבחר".
+    const toUi = (value) => (value === "" ? EMPTY_OPTION : value);
+    const native = this._haField(
+      label,
+      undefined,
+      {
+        select: {
+          mode: "dropdown",
+          options: options.map(([value, text]) => ({ value: toUi(value), label: text })),
+        },
+      },
+      toUi(this._value[name] ?? ""),
+      // ניקוי הבחירה (undefined) הוא ברירת המחדל, כמו האפשרות הראשונה.
+      (v) => this._set(name, (v ?? "") === EMPTY_OPTION ? "" : (v ?? "")),
+    );
+    if (native) return native;
     const id = `it-${name}`;
     return html`<div class="field">
       <div class="control raised">
@@ -790,6 +869,10 @@ export class IsraelTransitCardEditor extends LitElement {
   }
 
   _renderCheck(name, label, helper) {
+    const native = this._haField(label, helper, { boolean: {} }, Boolean(this._value[name]), (v) =>
+      this._set(name, Boolean(v)),
+    );
+    if (native) return native;
     const id = `it-${name}`;
     return html`<label class="check" for=${id}>
       <input
@@ -827,15 +910,21 @@ export class IsraelTransitCardEditor extends LitElement {
       </div>
       ${this._renderNotify()}
       ${this._renderCheck("show_map", this._t("editorShowMap"), this._t("editorShowMapHelp"))}
-      <details class="panel">
-        <summary>
-          <span>${this._t("editorDisplay")}</span>
-          ${icon(ICONS.expand, { size: 24, cls: "icon" })}
-        </summary>
-        <div class="panel-content checks">
-          ${TOGGLES.map(([name, key]) => this._renderCheck(name, this._t(key)))}
-        </div>
-      </details>
+      ${customElements.get("ha-expansion-panel")
+        ? html`<ha-expansion-panel outlined .header=${this._t("editorDisplay")}>
+            <div class="panel-content checks">
+              ${TOGGLES.map(([name, key]) => this._renderCheck(name, this._t(key)))}
+            </div>
+          </ha-expansion-panel>`
+        : html`<details class="panel">
+            <summary>
+              <span>${this._t("editorDisplay")}</span>
+              ${icon(ICONS.expand, { size: 24, cls: "icon" })}
+            </summary>
+            <div class="panel-content checks">
+              ${TOGGLES.map(([name, key]) => this._renderCheck(name, this._t(key)))}
+            </div>
+          </details>`}
     `;
   }
 
