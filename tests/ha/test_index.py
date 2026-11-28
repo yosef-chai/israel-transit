@@ -702,8 +702,9 @@ async def test_removal_mid_build_leaves_nothing_behind(
     with blocked:
         task = built_index.async_schedule_refresh()
         await staging.wait()
-        hass.loop.call_later(0.05, release.set)
+        timer = hass.loop.call_later(0.05, release.set)
         await built_index.async_discard()
+        timer.cancel()
     await asyncio.wait({task})
     assert not built_index.available
     assert not built_index._db_path.parent.exists()
