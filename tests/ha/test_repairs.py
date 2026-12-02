@@ -39,12 +39,23 @@ def _raise_index_issue(hass: HomeAssistant) -> None:
     )
 
 
-async def _run_fix_flow(hass: HomeAssistant) -> dict:
-    """Open the issue's fix flow, submit it, and follow it to where it lands."""
+async def _open_fix_flow(hass: HomeAssistant, issue_id: str) -> dict:
+    """פותח את זרימת התיקון של התקלה, כמו שהממשק פותח אותה."""
     assert await async_setup_component(hass, "repairs", {})
     manager = repairs_flow_manager(hass)
     assert manager is not None
-    result = await manager.async_init(DOMAIN, data={"issue_id": ISSUE_INDEX_FAILED})
+    # מ-2026.12 המזהה עובר ב-context, ו-data מסומן כמיושן עד 2027.12. גרסת
+    # המינימום קוראת רק מ-data, ולכן הוא נשלח בשניהם.
+    return await manager.async_init(
+        DOMAIN, context={"issue_id": issue_id}, data={"issue_id": issue_id}
+    )
+
+
+async def _run_fix_flow(hass: HomeAssistant) -> dict:
+    """Open the issue's fix flow, submit it, and follow it to where it lands."""
+    result = await _open_fix_flow(hass, ISSUE_INDEX_FAILED)
+    manager = repairs_flow_manager(hass)
+    assert manager is not None
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "confirm"
 
@@ -124,10 +135,9 @@ async def test_the_stale_timetable_issue_opens_the_same_rebuild_with_its_date(
         translation_placeholders={"date": "2026-12-01"},
         data={"date": "2026-12-01"},
     )
-    assert await async_setup_component(hass, "repairs", {})
+    result = await _open_fix_flow(hass, ISSUE_INDEX_STALE)
     manager = repairs_flow_manager(hass)
     assert manager is not None
-    result = await manager.async_init(DOMAIN, data={"issue_id": ISSUE_INDEX_STALE})
 
     assert result["step_id"] == "confirm"
     assert result["description_placeholders"]["date"] == "2026-12-01"

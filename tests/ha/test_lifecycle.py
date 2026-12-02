@@ -773,14 +773,17 @@ async def test_deleting_a_stops_device_from_the_ui_succeeds(
     device = stop_device(hass, "20092")
     assert device is not None
 
-    client = await hass_ws_client(hass)
-    await client.send_json_auto_id(
-        {
+    # מ-2026.12 הפקודה היא remove ומקבלת רק device_id, והשם הישן מיושן עד
+    # 2027.9. גרסת המינימום מכירה רק את הישן.
+    if "config/device_registry/remove" in hass.data["websocket_api"]:
+        command = {"type": "config/device_registry/remove"}
+    else:
+        command = {
             "type": "config/device_registry/remove_config_entry",
             "config_entry_id": entry.entry_id,
-            "device_id": device.id,
         }
-    )
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({**command, "device_id": device.id})
     result = await client.receive_json()
     await hass.async_block_till_done()
 
