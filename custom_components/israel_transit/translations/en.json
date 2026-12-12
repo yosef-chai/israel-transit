@@ -36,9 +36,10 @@
         },
         "settings": {
           "title": "Stop settings",
-          "description": "{stop}\n\nChoose which lines get their own sensors. Leave empty to track the stop as a whole.",
+          "description": "{stop}\n\nChoose route directions or whole lines for dedicated sensors. Leave both lists empty to track the stop as a whole.",
           "data": {
-            "lines": "Tracked lines",
+            "tracked_routes": "Tracked route directions",
+            "lines": "Tracked lines (all directions)",
             "scan_interval": "Update interval",
             "walk_minutes": "Walking time to the stop",
             "rail_destination": "Train destination"
@@ -51,9 +52,10 @@
         },
         "reconfigure": {
           "title": "Stop settings",
-          "description": "{stop}\n\nChoose which lines get their own sensors. Leave empty to track the stop as a whole.",
+          "description": "{stop}\n\nChoose route directions or whole lines for dedicated sensors. Leave both lists empty to track the stop as a whole.",
           "data": {
-            "lines": "Tracked lines",
+            "tracked_routes": "Tracked route directions",
+            "lines": "Tracked lines (all directions)",
             "scan_interval": "Update interval",
             "walk_minutes": "Walking time to the stop",
             "rail_destination": "Train destination"
@@ -116,6 +118,12 @@
       },
       "arrivals": {
         "name": "Upcoming arrivals"
+      },
+      "route_next_arrival": {
+        "name": "{route} next arrival"
+      },
+      "route_leave_by": {
+        "name": "{route} leave by"
       },
       "line_next_arrival": {
         "name": "Line {line} next arrival"

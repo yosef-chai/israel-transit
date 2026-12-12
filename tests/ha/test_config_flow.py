@@ -9,6 +9,7 @@ front could only fail on a fresh install.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock
 
 from homeassistant.config_entries import SOURCE_USER
@@ -29,13 +30,14 @@ from custom_components.israel_transit.const import (
     CONF_SCAN_INTERVAL,
     CONF_STOP_CODE,
     CONF_STOP_NAME,
+    CONF_TRACKED_ROUTES,
     CONF_WALK_MINUTES,
     DOMAIN,
     SUBENTRY_TYPE_STOP,
 )
 
 from .common import MockConfigEntry, async_capture_events
-from .conftest import DANKAL, STOP, stop_device, stop_subentry
+from .conftest import BUS_ROUTE, DANKAL, STOP, make_arrival, stop_device, stop_subentry
 
 RAIL_ROUTE = RouteInfo(
     route_id=29950,
@@ -227,6 +229,67 @@ async def test_reconfigure_updates_the_stop_in_place(
     assert updated.data[CONF_SCAN_INTERVAL] == 120
     # The stop itself is untouched; only its settings changed.
     assert updated.data[CONF_STOP_CODE] == 21023
+
+
+async def test_reconfigure_tracks_two_directions_of_the_same_line(
+    hass: HomeAssistant,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+    mock_card_registration: None,
+    config_entry: MockConfigEntry,
+) -> None:
+    outbound = replace(BUS_ROUTE, headsign="Outbound")
+    inbound = replace(BUS_ROUTE, route_id=961, line_ref="961", headsign="Inbound")
+    live = replace(make_arrival(6), destination="Outbound")
+    planned = replace(
+        make_arrival(12, realtime=False),
+        line_ref="961",
+        route_type="3",
+        destination="Inbound",
+    )
+    mock_index.async_routes_at_stop.return_value = [outbound, inbound]
+    mock_index.async_departures.return_value = [planned]
+    mock_curlbus.arrivals.return_value = (STOP, [live])
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    subentry = next(iter(config_entry.subentries.values()))
+
+    result = await hass.config_entries.subentries.async_init(
+        (config_entry.entry_id, SUBENTRY_TYPE_STOP),
+        context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+    )
+    options = result["data_schema"].schema[CONF_TRACKED_ROUTES].config["options"]
+    assert {option["value"]: option["label"] for option in options} == {
+        "960": "36 → Outbound",
+        "961": "36 → Inbound",
+    }
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {CONF_TRACKED_ROUTES: ["960", "961"], CONF_LINES: ["36"], CONF_WALK_MINUTES: 2},
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    updated = config_entry.subentries[subentry.subentry_id]
+    assert updated.data[CONF_TRACKED_ROUTES] == {
+        "960": "36 → Outbound",
+        "961": "36 → Inbound",
+    }
+    registry = er.async_get(hass)
+    for scope, destination in (
+        ("line_36", "Outbound"),
+        ("route_960", "Outbound"),
+        ("route_961", "Inbound"),
+    ):
+        for kind in ("next_arrival", "leave_by"):
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{STOP.code}_{scope}_{kind}"
+            )
+            assert entity_id is not None
+            state = hass.states.get(entity_id)
+            assert state is not None
+            assert state.attributes["destination"] == destination
 
 
 async def test_reconfigure_can_clear_the_train_destination(
