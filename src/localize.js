@@ -37,7 +37,6 @@ const STRINGS = {
     myStop: "התחנה שלך",
     departedAt: "יצא ב־",
     platform: "רציף",
-    delay: "עיכוב",
     delayMinutes: "דק׳ עיכוב",
     onTime: "בזמן",
     operator: "מפעיל",
@@ -47,10 +46,7 @@ const STRINGS = {
     close: "סגירה",
     live: "בזמן אמת",
     emptyTitle: "אין מה להציג כרגע",
-    errorTitle: "לא ניתן לטעון",
     // the map
-    vehicleMap: "מיקום הרכב",
-    routeLine: "מסלול הקו",
     noVehicleLocation: "המפעיל אינו משדר את מיקום הרכב",
     vehicleOf: "קו {line}, מיקום הרכב",
     vehicleStale: "קו {line}, מיקום אחרון ידוע",
@@ -188,7 +184,6 @@ const STRINGS = {
     myStop: "Your stop",
     departedAt: "Departed at",
     platform: "Platform",
-    delay: "Delay",
     delayMinutes: "min late",
     onTime: "On time",
     operator: "Operator",
@@ -198,9 +193,6 @@ const STRINGS = {
     close: "Close",
     live: "Real time",
     emptyTitle: "Nothing to show right now",
-    errorTitle: "Could not load",
-    vehicleMap: "Vehicle position",
-    routeLine: "Route",
     noVehicleLocation: "The operator is not broadcasting this vehicle's position",
     vehicleOf: "Line {line}, vehicle position",
     vehicleStale: "Line {line}, last known position",
@@ -315,5 +307,3 @@ export const localize = (hass, key, values) => {
     ? text.replace(/\{(\w+)\}/g, (match, name) => (name in values ? String(values[name]) : match))
     : text;
 };
-
-export const isRtl = (hass) => languageOf(hass) === "he";

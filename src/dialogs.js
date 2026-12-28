@@ -21,7 +21,6 @@ import {
   DOMAIN,
   MY_STOP_COLORS,
   OPEN_ARRIVAL,
-  VEHICLE_PICKED,
   errorMessage,
   formatClock,
   isDark,

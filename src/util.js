@@ -34,8 +34,7 @@ export const MODE_COLORS = {
 
 export const UNKNOWN_COLORS = ["#0277bd", "#4fc3f7"];
 
-// The two things the map draws that are not a transport mode.
-export const VEHICLE_COLORS = ["#c62828", "#ff6e6e"];
+// התחנה שלי, שהמפה מציירת לצד סוגי התחבורה.
 export const MY_STOP_COLORS = ["#9c6200", "#ffb300"];
 
 /** המקום של הגעה ברשימת lines של הכרטיס, או -1. ערך הוא קו ("410") או כיוון ("410-1"). */

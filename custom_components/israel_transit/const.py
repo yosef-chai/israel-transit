@@ -13,8 +13,6 @@ SUBENTRY_TYPE_STOP: Final = "stop"
 # --- Data sources -----------------------------------------------------------
 # Real-time arrivals (SIRI passthrough). Community service, be polite.
 CURLBUS_BASE: Final = "https://curlbus.app"
-# Ministry of Transport GTFS, mirrored by Hasadna. Fresh, CORS-enabled, complete.
-STRIDE_BASE: Final = "https://open-bus-stride-api.hasadna.org.il"
 # The Ministry of Transport GTFS feed: about 170 MB, served with range support.
 GTFS_URL: Final = "https://gtfs.mot.gov.il/gtfsfiles/israel-public-transportation.zip"
 GTFS_DB_FILENAME: Final = "gtfs.sqlite"
@@ -62,7 +60,6 @@ LEAVE_GRACE: Final = timedelta(minutes=1)
 
 # hass.data keys
 DATA_CLIENTS: Final = "clients"
-DATA_FRONTEND: Final = "frontend_registered"
 DATA_STOP_CACHE: Final = "stop_cache"
 DATA_STOP_IN_FLIGHT: Final = "stop_in_flight"
 
@@ -172,18 +169,6 @@ ROUTE_TYPE_FLEXIBLE: Final = "715"  # demand-responsive
 # מסומן לכל שורה דרך is_realtime ולא לפי סוג.
 REALTIME_ROUTE_TYPES: Final = frozenset(
     {ROUTE_TYPE_BUS, ROUTE_TYPE_RAIL, ROUTE_TYPE_SHERUT, ROUTE_TYPE_FLEXIBLE}
-)
-
-# Everything SIRI does not carry, and which therefore needs a stored
-# timetable: both light rail systems, Israel Railways, and the cable lines.
-NON_REALTIME_ROUTE_TYPES: Final = frozenset(
-    {
-        ROUTE_TYPE_TRAM,
-        ROUTE_TYPE_RAIL,
-        ROUTE_TYPE_CABLE_TRAM,
-        ROUTE_TYPE_AERIAL,
-        ROUTE_TYPE_FUNICULAR,
-    }
 )
 
 ROUTE_TYPE_ICONS: Final = {
