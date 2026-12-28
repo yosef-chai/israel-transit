@@ -68,6 +68,8 @@ const MODE_PATHS = {
   2: mdiTrain,
   3: mdiBus,
   5: mdiGondola,
+  6: mdiGondola,
+  7: mdiTram,
   8: mdiTaxi,
   715: mdiBusClock,
 };

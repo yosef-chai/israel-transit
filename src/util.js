@@ -26,6 +26,8 @@ export const MODE_COLORS = {
   2: ["#1e6fbf", "#64b5f6"], // Israel Railways
   3: ["#2f7d4f", "#66bb6a"], // bus
   5: ["#a3581a", "#ffb74d"], // cable car
+  6: ["#a3581a", "#ffb74d"], // aerial lift
+  7: ["#a3581a", "#ffb74d"], // funicular
   8: ["#8a7320", "#e6c84a"], // shared taxi
   715: ["#4a6572", "#90a4ae"], // flexible route
 };

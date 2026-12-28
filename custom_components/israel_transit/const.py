@@ -160,6 +160,9 @@ ROUTE_TYPE_TRAM: Final = "0"  # light rail: Jerusalem (Cfir), Tel Aviv (Tevel/Da
 ROUTE_TYPE_RAIL: Final = "2"  # Israel Railways
 ROUTE_TYPE_BUS: Final = "3"
 ROUTE_TYPE_CABLE_TRAM: Final = "5"  # Rakevelit (Cable Express), Carmelit
+# מסמך המפתחים v4 מגדיר גם את שני אלה; הנתונים עצמם עוד משתמשים ב-5.
+ROUTE_TYPE_AERIAL: Final = "6"
+ROUTE_TYPE_FUNICULAR: Final = "7"
 ROUTE_TYPE_SHERUT: Final = "8"  # shared taxi
 ROUTE_TYPE_FLEXIBLE: Final = "715"  # demand-responsive
 
@@ -174,7 +177,13 @@ REALTIME_ROUTE_TYPES: Final = frozenset(
 # Everything SIRI does not carry, and which therefore needs a stored
 # timetable: both light rail systems, Israel Railways, and the cable lines.
 NON_REALTIME_ROUTE_TYPES: Final = frozenset(
-    {ROUTE_TYPE_TRAM, ROUTE_TYPE_RAIL, ROUTE_TYPE_CABLE_TRAM, "6", "7"}
+    {
+        ROUTE_TYPE_TRAM,
+        ROUTE_TYPE_RAIL,
+        ROUTE_TYPE_CABLE_TRAM,
+        ROUTE_TYPE_AERIAL,
+        ROUTE_TYPE_FUNICULAR,
+    }
 )
 
 ROUTE_TYPE_ICONS: Final = {
@@ -182,6 +191,8 @@ ROUTE_TYPE_ICONS: Final = {
     ROUTE_TYPE_RAIL: "mdi:train",
     ROUTE_TYPE_BUS: "mdi:bus",
     ROUTE_TYPE_CABLE_TRAM: "mdi:gondola",
+    ROUTE_TYPE_AERIAL: "mdi:gondola",
+    ROUTE_TYPE_FUNICULAR: "mdi:tram",
     ROUTE_TYPE_SHERUT: "mdi:taxi",
     ROUTE_TYPE_FLEXIBLE: "mdi:bus-clock",
 }
