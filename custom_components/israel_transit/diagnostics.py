@@ -20,6 +20,7 @@ from .coordinator import (
     IsraelTransitConfigEntry,
     IsraelTransitCoordinator,
 )
+from .merge import capped
 
 
 def _stop_diagnostics(
@@ -40,7 +41,7 @@ def _stop_diagnostics(
         "realtime_source": data.realtime_source if data else None,
         "updated_at": data.updated_at.isoformat() if data else None,
         # The arrivals themselves, since a wrong time is the usual report.
-        "arrivals": [a.as_dict(hass.config.language) for a in data.arrivals]
+        "arrivals": [a.as_dict(hass.config.language) for a in capped(data.arrivals)]
         if data
         else [],
         "routes": [r.as_dict() for r in data.routes] if data else [],

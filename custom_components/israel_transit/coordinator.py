@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -46,7 +47,7 @@ from .const import (
 )
 from .estimate import Profile, estimable, estimate_board
 from .index import GtfsIndex
-from .merge import merge_board
+from .merge import capped, merge_board
 from .open_bus import OpenBusClient, Snapshot
 
 SOURCE_CURLBUS = "curlbus"
@@ -95,6 +96,22 @@ class StopData:
         cutoff = (now or dt_util.utcnow()) - DEPARTED_GRACE
         return [a for a in self.arrivals if a.eta >= cutoff]
 
+    def board(
+        self, now: datetime | None = None, lines: Collection[str] = ()
+    ) -> list[Arrival]:
+        """הלוח להצגה, חתוך ל-MAX_ARRIVALS.
+
+        ``lines`` הם קווים ("410") או כיוונים ("410-1"). הסינון קודם לחיתוך, כדי
+        שבתחנה עמוסה יוצגו כל הנסיעות של מה שנבחר ולא רק הבאה.
+        """
+        return capped(
+            [
+                a
+                for a in self.upcoming(now)
+                if not lines or a.line_name in lines or a.direction in lines
+            ]
+        )
+
     def for_line(self, line_name: str, now: datetime | None = None) -> list[Arrival]:
         return [a for a in self.upcoming(now) if a.line_name == line_name]
 
@@ -102,10 +119,15 @@ class StopData:
         """מה שבאמת עוד יגיע: בלי מה שכבר עבר ובלי נסיעות מבוטלות."""
         return [a for a in self.upcoming(now) if not a.cancelled]
 
-    def as_dict(self, lang: str = "he", now: datetime | None = None) -> dict[str, Any]:
+    def as_dict(
+        self,
+        lang: str = "he",
+        now: datetime | None = None,
+        lines: Collection[str] = (),
+    ) -> dict[str, Any]:
         return {
             "stop": self.stop.as_dict(),
-            "arrivals": [a.as_dict(lang, now) for a in self.upcoming(now)],
+            "arrivals": [a.as_dict(lang, now) for a in self.board(now, lines)],
             "routes": [r.as_dict() for r in self.routes],
             "has_realtime": self.has_realtime,
             "realtime_error": self.realtime_error,

@@ -78,7 +78,8 @@ STOP_CACHE_TTL: Final = float(DEFAULT_SCAN_INTERVAL)
 # הזיכרון הזה מתמלא מכל קוד תחנה שמישהו שאל עליו, ולכן חייב גג.
 STOP_CACHE_MAX_ENTRIES: Final = 64
 
-# How many upcoming arrivals we keep per stop.
+# How many upcoming arrivals are shown per stop. What is computed from the
+# board -- sensors, triggers, conditions -- reads all of it.
 MAX_ARRIVALS: Final = 40
 
 # A vehicle stays on the board this long past its time: a bus "due now" is

@@ -227,11 +227,22 @@ export class IsraelTransitCard extends LitElement {
     const superseded = () =>
       request !== this._request || asked !== Number(this._config?.stop_code);
     try {
-      const data = await this.hass.callWS({
-        type: `${DOMAIN}/stop`,
-        stop_code: asked,
-        rail_destination: this._config.rail_destination || null,
-      });
+      const lines = (this._config.lines || []).map(String);
+      const fetchBoard = (extra) =>
+        this.hass.callWS({
+          type: `${DOMAIN}/stop`,
+          stop_code: asked,
+          rail_destination: this._config.rail_destination || null,
+          ...extra,
+        });
+      // בתחנה עמוסה השרת שולח חלק מהלוח, ואז הקווים שנבחרו נשלחים אליו כדי
+      // שיסנן לפני החיתוך. רק כשהוא אמר שחתך: אחרי עדכון, ועד הפעלה מחדש, הכרטיס
+      // החדש מדבר עם שרת ישן שלא מכיר את השדה.
+      const narrow = lines.length > 0 && this._truncated === asked;
+      let data = await fetchBoard(narrow ? { lines } : {});
+      if (data.truncated && lines.length && !narrow && !superseded()) {
+        data = await fetchBoard({ lines });
+      }
       // Changing the stop in the editor calls setConfig while the previous
       // stop's request is still in flight. Without this the slower answer wins
       // and the card goes on showing the stop the user just replaced, which
@@ -241,6 +252,7 @@ export class IsraelTransitCard extends LitElement {
       // off still knows how old one is.
       this._clockOffset = clockOffset(data.server_time, Date.now());
       this._data = data;
+      this._truncated = data.truncated ? asked : null;
       this._error = null;
       this._followVehicle();
     } catch (err) {

@@ -791,3 +791,60 @@ async def test_deleting_a_stops_device_from_the_ui_succeeds(
     assert devices.async_get(device.id) is None
     assert {sub.unique_id for sub in entry.subentries.values()} == {"21023", "26544"}
     assert entry.state is ConfigEntryState.LOADED
+
+
+# --- a crowded stop ---------------------------------------------------------
+
+
+async def test_a_crowded_stop_is_computed_whole_and_shown_in_part(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+    mock_card_registration: None,
+) -> None:
+    """60 נסיעות לפני קו 36 הבא שאפשר להגיע אליו: התצוגה נחתכת, החישוב לא."""
+    soon, reachable = make_arrival(3), make_arrival(90)
+    mock_index.async_departures.return_value = []
+    mock_curlbus.arrivals.return_value = (
+        STOP,
+        [soon, *(make_arrival(5 + i, line="480") for i in range(60)), reachable],
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        data={},
+        subentries_data=[stop_subentry(lines=["36"], walk_minutes=10)],
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+
+    def state(suffix: str):
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{STOP.code}_{suffix}"
+        )
+        assert entity_id is not None
+        return hass.states.get(entity_id)
+
+    leave_by = dt_util.parse_datetime(state("line_36_leave_by").state)
+    assert leave_by is not None
+    assert abs(leave_by - (reachable.eta - timedelta(minutes=10))) < timedelta(
+        seconds=1
+    )
+    assert state("arrivals").state == "40"
+    assert len(state("arrivals").attributes["arrivals"]) == 40
+
+    client = await hass_ws_client(hass)
+    ask = {"type": f"{DOMAIN}/stop", "stop_code": STOP.code}
+    await client.send_json_auto_id(ask)
+    board = (await client.receive_json())["result"]
+    assert board["truncated"] is True
+    assert len(board["arrivals"]) == 40
+    assert [a["line_name"] for a in board["arrivals"]].count("36") == 1
+
+    await client.send_json_auto_id({**ask, "lines": ["36"]})
+    board = (await client.receive_json())["result"]
+    assert [a["line_name"] for a in board["arrivals"]] == ["36", "36"]

@@ -25,6 +25,7 @@ from .const import (
     DATA_STOP_CACHE,
     DATA_STOP_IN_FLIGHT,
     DOMAIN,
+    MAX_ARRIVALS,
     NEARBY_STOPS,
     STOP_CACHE_MAX_ENTRIES,
     STOP_CACHE_TTL,
@@ -180,6 +181,7 @@ async def ws_nearby_stops(
         vol.Required("type"): f"{DOMAIN}/stop",
         vol.Required("stop_code"): vol.Coerce(int),
         vol.Optional("rail_destination"): vol.Any(str, None),
+        vol.Optional("lines", default=[]): [str],
     }
 )
 @websocket_api.async_response
@@ -207,7 +209,9 @@ async def ws_stop(
     connection.send_result(
         msg["id"],
         {
-            **data.as_dict(hass.config.language),
+            **data.as_dict(hass.config.language, lines=msg["lines"]),
+            # הלוח המלא ארוך ממה שנשלח. כרטיס שמסנן קווים מבקש אותם אז במפורש.
+            "truncated": len(data.upcoming()) > MAX_ARRIVALS,
             # שעון השרת, כדי שהכרטיס יחשב גיל של מיקום רכב בלי לסמוך על שעון הדפדפן.
             "server_time": dt_util.utcnow().isoformat(),
             "walk_minutes": async_walk_minutes(hass, msg["stop_code"]),

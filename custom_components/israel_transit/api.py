@@ -33,7 +33,6 @@ from .const import (
     CURLBUS_MAX_WAIT,
     CURLBUS_TIMEOUT,
     CURLBUS_WINDOW,
-    MAX_ARRIVALS,
     RAIL_API_KEY,
     RAIL_BASE,
     RAIL_TIMEOUT,
@@ -417,7 +416,7 @@ def parse_curlbus(payload: dict[str, Any]) -> tuple[Stop | None, list[Arrival]]:
             )
 
     arrivals.sort(key=lambda a: a.eta)
-    return stop, _without_duplicates(arrivals)[:MAX_ARRIVALS]
+    return stop, _without_duplicates(arrivals)
 
 
 # שני ביקורים של אותה נסיעה בהפרש קטן מזה הם אותו ביקור שדווח פעמיים.

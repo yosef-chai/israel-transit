@@ -7,6 +7,7 @@ the way the real one does, so a board read later is the same board read later
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -27,7 +28,11 @@ from homeassistant.util import dt as dt_util
 from custom_components.israel_transit import trigger as trigger_module
 from custom_components.israel_transit.api import Arrival, IsraelTransitError
 from custom_components.israel_transit.const import DOMAIN
-from custom_components.israel_transit.trigger import ArrivalTrigger
+from custom_components.israel_transit.trigger import (
+    ArrivalTrigger,
+    _StopRunner,
+    _Trip,
+)
 
 from .common import (
     MockConfigEntry,
@@ -655,3 +660,35 @@ async def test_conditions_are_false_without_a_board(
 
     assert not await check(hass, "is_arriving_within", stop_target, {"minutes": 60})
     assert not await check(hass, "is_realtime_available", stop_target)
+
+
+def test_matching_by_shared_identity_finds_what_comparing_everything_finds() -> None:
+    """הקיצור של match מול ההשוואה של כולם לכולם, על לוחות אקראיים."""
+    rng = random.Random(4)
+    now = dt_util.utcnow()
+
+    def arrival() -> Arrival:
+        when = now + timedelta(seconds=rng.randrange(3600))
+        return Arrival(
+            line_name=rng.choice("123"),
+            eta=when,
+            is_realtime=True,
+            line_ref=rng.choice([None, "a", "b", "c"]),
+            vehicle_ref=rng.choice([None, None, "x", "y", "z"]),
+            scheduled=rng.choice([None, when]),
+        )
+
+    for _ in range(200):
+        trips = {i: _Trip(1, arrival(), now) for i in range(12)}
+        rows = [arrival() for _ in range(12)]
+        pairs = sorted(
+            (abs(row.eta - trip.arrival.eta), index, trip_id)
+            for index, row in enumerate(rows)
+            for trip_id, trip in trips.items()
+            if trip.same_as(1, row)
+        )
+        expected: dict[int, int] = {}
+        for _gap, index, trip_id in pairs:
+            if index not in expected and trip_id not in expected.values():
+                expected[index] = trip_id
+        assert _StopRunner.match(1, rows, trips) == expected

@@ -281,7 +281,9 @@ def test_a_rare_line_keeps_its_place_on_a_crowded_board():
         for i in range(50)
     ]
     rare = planned(line_ref="999", line_name="999", when=NOW + timedelta(hours=2))
-    rows = board([], [*busy, rare])
+    full = board([], [*busy, rare])
+    assert len(full) == 51
+    rows = merge.capped(full)
     assert len(rows) == merge.MAX_ARRIVALS
     assert rows[-1] is rare
 
@@ -323,7 +325,7 @@ def test_the_other_direction_keeps_its_place_on_a_crowded_board():
         for i in range(50)
     ]
     back = planned(line_ref="28771", line_name="410", when=NOW + timedelta(hours=2))
-    rows = merge.merge_board([], [*busy, back], [], _directions(), NOW)
+    rows = merge.capped(merge.merge_board([], [*busy, back], [], _directions(), NOW))
     assert len(rows) == merge.MAX_ARRIVALS
     assert rows[0] is busy[0]
     assert rows[-1] is back
@@ -339,7 +341,7 @@ def test_a_line_comes_before_a_second_direction_when_places_run_out():
         planned(line_ref=str(i), line_name=str(i), when=NOW + timedelta(minutes=2 + i))
         for i in range(limit - 1)
     ]
-    rows = merge.merge_board([], [*both, *others], [], _directions(), NOW)
+    rows = merge.capped(merge.merge_board([], [*both, *others], [], _directions(), NOW))
     assert len(rows) == limit
     assert len({row.line_name for row in rows}) == limit
 
@@ -353,6 +355,6 @@ def test_the_reserved_place_goes_to_a_trip_that_is_running():
         line_ref="999", line_name="999", when=NOW + timedelta(hours=1), cancelled=True
     )
     running = planned(line_ref="999", line_name="999", when=NOW + timedelta(hours=2))
-    rows = board([], [*busy, cancelled, running])
+    rows = merge.capped(board([], [*busy, cancelled, running]))
     assert running in rows
     assert cancelled not in rows

@@ -255,7 +255,8 @@ class ArrivalCountSensor(IsraelTransitEntity):
 
     @property
     def native_value(self) -> int:
-        return len(self._arrivals)
+        data: StopData | None = self.coordinator.data
+        return sum(not a.cancelled for a in data.board()) if data is not None else 0
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
@@ -263,7 +264,7 @@ class ArrivalCountSensor(IsraelTransitEntity):
         if data is None:
             return {}
         now = dt_util.utcnow()
-        arrivals = data.upcoming(now)
+        arrivals = data.board(now)
         return {
             "stop_code": data.stop.code,
             "stop_name": data.stop.name,

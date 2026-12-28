@@ -17,6 +17,7 @@ Assistant is down does not fire afterwards.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import count
@@ -153,6 +154,16 @@ class _Trip:
         return mine.line_name == other.line_name and gap <= TRIGGER_MATCH_WINDOW
 
 
+def _identities(arrival: Arrival) -> set[tuple[str, str]]:
+    """כל מה ששתי שורות של אותה נסיעה יכולות לחלוק, לפי _Trip.same_as."""
+    found = {("line", arrival.line_name)}
+    if arrival.line_ref is not None:
+        found.add(("ref", arrival.line_ref))
+    if arrival.vehicle_ref:
+        found.add(("vehicle", arrival.vehicle_ref))
+    return found
+
+
 class _StopRunner:
     """What one attached trigger keeps between refreshes, and how it ends.
 
@@ -241,11 +252,17 @@ class _StopRunner:
         them by -- would both claim the first one's trip, and the second
         would either never fire or take the first one's moment.
         """
+        # same_as דורש קו, line_ref או רכב משותף. בדיקה רק של מי שחולק אחד מהם
+        # שומרת על אותה תוצאה בלי מאות אלפי השוואות בתחנה עמוסה.
+        shared: defaultdict[tuple[str, str], set[int]] = defaultdict(set)
+        for trip_id, trip in trips.items():
+            for key in _identities(trip.arrival):
+                shared[key].add(trip_id)
         pairs = sorted(
-            (abs(row.eta - trip.arrival.eta), index, trip_id)
+            (abs(row.eta - trips[trip_id].arrival.eta), index, trip_id)
             for index, row in enumerate(rows)
-            for trip_id, trip in trips.items()
-            if trip.same_as(stop_code, row)
+            for trip_id in set().union(*(shared[key] for key in _identities(row)))
+            if trips[trip_id].same_as(stop_code, row)
         )
         matched: dict[int, int] = {}
         taken: set[int] = set()

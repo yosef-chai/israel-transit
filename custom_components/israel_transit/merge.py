@@ -64,7 +64,7 @@ def merge_board(
     for arrival in board:
         arrival.direction = directions.get(arrival.line_ref or "")
     board.sort(key=lambda a: (a.eta, line_sort_key(a.line_name)))
-    return _capped(board)
+    return board
 
 
 def _enrich(arrivals: list[Arrival], routes: list[RouteInfo]) -> None:
@@ -223,11 +223,12 @@ def _apply_rail(board: list[Arrival], rail: list[Arrival]) -> None:
             target.is_realtime = True
 
 
-def _capped(board: list[Arrival]) -> list[Arrival]:
-    """עד MAX_ARRIVALS שורות, כשכל קו שומר את ההגעה הבאה שלו שאינה מבוטלת.
+def capped(board: list[Arrival]) -> list[Arrival]:
+    """עד MAX_ARRIVALS שורות להצגה, כשכל קו שומר את ההגעה הבאה שאינה מבוטלת.
 
-    בלי זה, בתחנה עמוסה קו נדיר היה נדחק מהלוח, ואיתו החיישן שעוקב אחריו. אחרי
-    הקווים נשמר מקום גם לכיוון השני של כל קו, מאותה סיבה.
+    בלי זה, בתחנה עמוסה קו נדיר היה נדחק מהתצוגה. אחרי הקווים נשמר מקום גם
+    לכיוון השני של כל קו, מאותה סיבה. מיועד לתצוגה בלבד: חיישנים, טריגרים
+    ותנאים מחשבים מהלוח המלא, אחרת הם מפספסים נסיעות שנחתכו.
     """
     if len(board) <= MAX_ARRIVALS:
         return board

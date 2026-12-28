@@ -475,7 +475,7 @@ def arrivals_response(
     """תשובת get_arrivals: הלוח, זמן היציאה מהבית, ומשפט סיכום מוכן להקראה."""
     lang = lang or hass.config.language
     walk = async_walk_minutes(hass, data.stop.code)
-    rows = [a for a in data.upcoming(now) if not lines or a.line_name in lines]
+    rows = data.board(now, lines)
     payload = data.as_dict(lang, now)
     payload["arrivals"] = [
         {
