@@ -28,8 +28,8 @@ from homeassistant.util import dt as dt_util
 from .api import Arrival, localized
 from .const import (
     ATTRIBUTION,
+    CONF_DIRECTIONS,
     CONF_LINES,
-    CONF_TRACKED_ROUTES,
     DOMAIN,
     LEAVE_GRACE,
     ROUTE_TYPE_ICONS,
@@ -56,18 +56,18 @@ async def async_setup_entry(
             None,
             *coordinator.subentry.data.get(CONF_LINES, []),
         ]
-        routes: dict[str, str] = coordinator.subentry.data.get(CONF_TRACKED_ROUTES, {})
+        directions: dict[str, str] = coordinator.subentry.data.get(CONF_DIRECTIONS, {})
         entities: list[SensorEntity] = [ArrivalCountSensor(coordinator)]
         entities.extend(NextArrivalSensor(coordinator, line) for line in lines)
         entities.extend(
-            NextArrivalSensor(coordinator, route_ref=ref, route_label=label)
-            for ref, label in routes.items()
+            NextArrivalSensor(coordinator, direction=key, label=label)
+            for key, label in directions.items()
         )
         if coordinator.walk_minutes:
             entities.extend(LeaveBySensor(coordinator, line) for line in lines)
             entities.extend(
-                LeaveBySensor(coordinator, route_ref=ref, route_label=label)
-                for ref, label in routes.items()
+                LeaveBySensor(coordinator, direction=key, label=label)
+                for key, label in directions.items()
             )
 
         _async_prune(registry, entry, subentry_id, {e.unique_id for e in entities})
@@ -108,17 +108,17 @@ class IsraelTransitEntity(CoordinatorEntity[IsraelTransitCoordinator], SensorEnt
         coordinator: IsraelTransitCoordinator,
         line: str | None = None,
         *,
-        route_ref: str | None = None,
-        route_label: str = "",
+        direction: str | None = None,
+        label: str = "",
     ) -> None:
         super().__init__(coordinator)
         self._line = line
-        self._route_ref = route_ref
+        self._direction = direction
         suffix = ""
-        if route_ref is not None:
-            suffix = f"_route_{route_ref}"
-            self._attr_translation_key = f"route_{self.entity_suffix}"
-            self._attr_translation_placeholders = {"route": route_label}
+        if direction is not None:
+            suffix = f"_direction_{direction}"
+            self._attr_translation_key = f"direction_{self.entity_suffix}"
+            self._attr_translation_placeholders = {"direction": label}
         elif line:
             suffix = f"_line_{line}"
             self._attr_translation_key = f"line_{self.entity_suffix}"
@@ -146,8 +146,8 @@ class IsraelTransitEntity(CoordinatorEntity[IsraelTransitCoordinator], SensorEnt
         data: StopData | None = self.coordinator.data
         if data is None:
             return []
-        if self._route_ref is not None:
-            rows = [a for a in data.upcoming() if a.line_ref == self._route_ref]
+        if self._direction is not None:
+            rows = [a for a in data.upcoming() if a.direction == self._direction]
         elif self._line:
             rows = data.for_line(self._line)
         else:
@@ -192,7 +192,7 @@ class NextArrivalSensor(IsraelTransitEntity):
                 data is not None
                 and data.next_service
                 and not self._line
-                and self._route_ref is None
+                and self._direction is None
             ):
                 return {"next_service": data.next_service.eta}
             return {}

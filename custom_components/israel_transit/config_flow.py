@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import Counter
 from typing import Any
 
 import voluptuous as vol
@@ -32,8 +31,9 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from .api import IsraelTransitError, Stop, line_sort_key
+from .api import IsraelTransitError, Stop, direction_labels
 from .const import (
+    CONF_DIRECTIONS,
     CONF_LINES,
     CONF_NEARBY,
     CONF_QUERY,
@@ -41,7 +41,6 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_STOP_CODE,
     CONF_STOP_NAME,
-    CONF_TRACKED_ROUTES,
     CONF_WALK_MINUTES,
     DATA_CLIENTS,
     DEFAULT_SCAN_INTERVAL,
@@ -61,10 +60,10 @@ _LOGGER = logging.getLogger(__name__)
 # What the settings form edits. Anything else in a stop's data is its identity.
 _SETTINGS_KEYS = frozenset(
     {
+        CONF_DIRECTIONS,
         CONF_LINES,
         CONF_RAIL_DESTINATION,
         CONF_SCAN_INTERVAL,
-        CONF_TRACKED_ROUTES,
         CONF_WALK_MINUTES,
     }
 )
@@ -141,7 +140,7 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
         self._matches: list[Stop] = []
         self._nearby: list[tuple[Stop, float]] | None = None
         self._stop: Stop | None = None
-        self._route_labels: dict[str, str] = {}
+        self._directions: dict[str, str] = {}
         # השלב שממתין לאינדקס, וממשיכים אליו כשהבנייה נגמרת.
         self._after_index: str | None = None
         self._built = False
@@ -381,13 +380,14 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
         )
 
     def _settings_data(self, user_input: dict[str, Any]) -> dict[str, Any]:
-        """Store selected route IDs with labels so sensors can start offline."""
+        """ההגדרות מהטופס, כשכל כיוון שנבחר נשמר עם שמו.
+
+        כך שם החיישן לא תלוי באינדקס, שעוד לא נטען כשהחיישנים עולים.
+        """
         settings = {k: v for k, v in user_input.items() if k in _SETTINGS_KEYS}
-        if CONF_TRACKED_ROUTES in settings:
-            settings[CONF_TRACKED_ROUTES] = {
-                ref: self._route_labels[ref]
-                for ref in settings[CONF_TRACKED_ROUTES]
-                if ref in self._route_labels
+        if CONF_DIRECTIONS in settings:
+            settings[CONF_DIRECTIONS] = {
+                key: self._directions[key] for key in settings[CONF_DIRECTIONS]
             }
         return settings
 
@@ -401,21 +401,10 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
             routes = []
         lines = sorted({route.short_name or route.line_ref for route in routes})
         has_rail = any(route.route_type == "2" for route in routes)
-        labels = {}
-        for route in sorted(
-            routes,
-            key=lambda r: (line_sort_key(r.short_name or r.line_ref), r.destination),
-        ):
-            line = route.short_name or route.line_ref
-            labels[route.line_ref] = f"{line} → {route.destination or route.line_ref}"
-        counts = Counter(labels.values())
-        current_routes: dict[str, str] = current.get(CONF_TRACKED_ROUTES, {})
-        self._route_labels = {
-            ref: f"{label} ({ref})" if counts[label] > 1 else label
-            for ref, label in labels.items()
-        }
-        for ref, label in current_routes.items():
-            self._route_labels.setdefault(ref, label)
+        # כיוון שכבר נבחר נשאר ברשימה, ובשמו, גם כשהאינדקס לא מכיר אותו כרגע:
+        # עריכה של הגדרה אחרת לא מוחקת אותו ולא משנה את שם החיישן.
+        chosen: dict[str, str] = current.get(CONF_DIRECTIONS, {})
+        self._directions = direction_labels(routes) | chosen
 
         schema: dict[Any, Any] = {
             vol.Optional(
@@ -452,18 +441,17 @@ class StopSubentryFlowHandler(ConfigSubentryFlow):
                 )
             ),
         }
-        if self._route_labels:
-            route_field = vol.Optional(
-                CONF_TRACKED_ROUTES, default=list(current_routes)
-            )
-            schema[route_field] = selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=[
-                        selector.SelectOptionDict(value=ref, label=label)
-                        for ref, label in self._route_labels.items()
-                    ],
-                    multiple=True,
-                    mode=selector.SelectSelectorMode.DROPDOWN,
+        if self._directions:
+            schema[vol.Optional(CONF_DIRECTIONS, default=list(chosen))] = (
+                selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value=key, label=label)
+                            for key, label in self._directions.items()
+                        ],
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
                 )
             )
         # Only trains have a destination to choose, and asking everyone else

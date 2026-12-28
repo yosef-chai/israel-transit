@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 from homeassistant.config_entries import SOURCE_USER
@@ -20,9 +21,11 @@ from homeassistant.data_entry_flow import (
 )
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 
 from custom_components.israel_transit.api import IsraelTransitError, RouteInfo
 from custom_components.israel_transit.const import (
+    CONF_DIRECTIONS,
     CONF_LINES,
     CONF_NEARBY,
     CONF_QUERY,
@@ -30,7 +33,6 @@ from custom_components.israel_transit.const import (
     CONF_SCAN_INTERVAL,
     CONF_STOP_CODE,
     CONF_STOP_NAME,
-    CONF_TRACKED_ROUTES,
     CONF_WALK_MINUTES,
     DOMAIN,
     SUBENTRY_TYPE_STOP,
@@ -231,65 +233,145 @@ async def test_reconfigure_updates_the_stop_in_place(
     assert updated.data[CONF_STOP_CODE] == 21023
 
 
-async def test_reconfigure_tracks_two_directions_of_the_same_line(
+TO_BEITAR = replace(
+    BUS_ROUTE,
+    route_id=28770,
+    line_ref="28770",
+    short_name="410",
+    long_name="כפר עציון<->עירייה-ביתר עילית-1#",
+    headsign="ביתר עילית",
+)
+TO_BEITAR_ALTERNATIVE = replace(
+    TO_BEITAR,
+    route_id=43247,
+    line_ref="43247",
+    long_name="כפר עציון<->עירייה-ביתר עילית-12",
+)
+TO_ETZION = replace(
+    TO_BEITAR,
+    route_id=28771,
+    line_ref="28771",
+    long_name="עירייה-ביתר עילית<->כפר עציון-2#",
+    headsign="כפר עציון",
+)
+
+
+async def _reconfigure(
+    hass: HomeAssistant, entry: MockConfigEntry, settings: dict
+) -> tuple[dict[str, str], dict]:
+    """שולח את הגדרות התחנה, ומחזיר את הכיוונים שהוצעו ואת מה שנשמר."""
+    subentry = next(iter(entry.subentries.values()))
+    result = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_TYPE_STOP),
+        context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+    )
+    assert result["type"] is FlowResultType.FORM
+    field = result["data_schema"].schema[CONF_DIRECTIONS]
+    offered = {o["value"]: o["label"] for o in field.config["options"]}
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], settings
+    )
+    await hass.async_block_till_done()
+    assert result["reason"] == "reconfigure_successful"
+    return offered, dict(entry.subentries[subentry.subentry_id].data)
+
+
+def _sensor(hass: HomeAssistant, scope: str, kind: str = "next_arrival") -> str | None:
+    return er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{STOP.code}_{scope}_{kind}"
+    )
+
+
+async def test_a_direction_covers_all_of_its_alternatives(
     hass: HomeAssistant,
     mock_index: AsyncMock,
     mock_curlbus: AsyncMock,
     mock_card_registration: None,
     config_entry: MockConfigEntry,
 ) -> None:
-    outbound = replace(BUS_ROUTE, headsign="Outbound")
-    inbound = replace(BUS_ROUTE, route_id=961, line_ref="961", headsign="Inbound")
-    live = replace(make_arrival(6), destination="Outbound")
-    planned = replace(
-        make_arrival(12, realtime=False),
-        line_ref="961",
-        route_type="3",
-        destination="Inbound",
-    )
-    mock_index.async_routes_at_stop.return_value = [outbound, inbound]
-    mock_index.async_departures.return_value = [planned]
-    mock_curlbus.arrivals.return_value = (STOP, [live])
+    """שני כיוונים של קו 410, שאחד מהם מתפרס על שני route_id."""
+    mock_index.async_routes_at_stop.return_value = [
+        TO_BEITAR_ALTERNATIVE,
+        TO_BEITAR,
+        TO_ETZION,
+    ]
+    # הקרוב ביותר לביתר עילית הוא דווקא של החלופה.
+    mock_curlbus.arrivals.return_value = (STOP, [])
+    mock_index.async_departures.return_value = [
+        replace(
+            make_arrival(minutes, realtime=False),
+            line_name="410",
+            line_ref=route.line_ref,
+            route_type="3",
+            destination=route.headsign,
+        )
+        for minutes, route in (
+            (6, TO_ETZION),
+            (12, TO_BEITAR_ALTERNATIVE),
+            (40, TO_BEITAR),
+        )
+    ]
     config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
-    subentry = next(iter(config_entry.subentries.values()))
 
-    result = await hass.config_entries.subentries.async_init(
-        (config_entry.entry_id, SUBENTRY_TYPE_STOP),
-        context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+    offered, data = await _reconfigure(
+        hass,
+        config_entry,
+        {
+            CONF_DIRECTIONS: ["410-1", "410-2"],
+            CONF_LINES: ["410"],
+            CONF_WALK_MINUTES: 2,
+        },
     )
-    options = result["data_schema"].schema[CONF_TRACKED_ROUTES].config["options"]
-    assert {option["value"]: option["label"] for option in options} == {
-        "960": "36 → Outbound",
-        "961": "36 → Inbound",
+    names = {"410-1": "410 - ביתר עילית", "410-2": "410 - כפר עציון"}
+    assert offered == names
+    assert data[CONF_DIRECTIONS] == names
+
+    states = {
+        scope: hass.states.get(_sensor(hass, scope))
+        for scope in ("line_410", "direction_410-1", "direction_410-2")
     }
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {CONF_TRACKED_ROUTES: ["960", "961"], CONF_LINES: ["36"], CONF_WALK_MINUTES: 2},
+    assert {k: v.attributes["destination"] for k, v in states.items()} == {
+        "line_410": "כפר עציון",
+        "direction_410-1": "ביתר עילית",
+        "direction_410-2": "כפר עציון",
+    }
+    towards = dt_util.parse_datetime(states["direction_410-1"].state)
+    assert towards is not None
+    assert towards - dt_util.utcnow() < timedelta(minutes=15)
+    for scope in states:
+        assert _sensor(hass, scope, "leave_by") is not None
+
+    # ביטול הבחירה מוריד את החיישנים של הכיוון, ורק אותם.
+    _, data = await _reconfigure(
+        hass, config_entry, {CONF_DIRECTIONS: ["410-2"], CONF_LINES: ["410"]}
     )
+    assert data[CONF_DIRECTIONS] == {"410-2": "410 - כפר עציון"}
+    assert _sensor(hass, "direction_410-1") is None
+    assert _sensor(hass, "direction_410-2") is not None
+    assert _sensor(hass, "line_410") is not None
+
+
+async def test_chosen_directions_survive_an_index_that_cannot_answer(
+    hass: HomeAssistant,
+    mock_index: AsyncMock,
+    mock_curlbus: AsyncMock,
+    mock_card_registration: None,
+    config_entry: MockConfigEntry,
+) -> None:
+    mock_index.async_routes_at_stop.return_value = [TO_BEITAR, TO_ETZION]
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
+    await _reconfigure(hass, config_entry, {CONF_DIRECTIONS: ["410-1"]})
 
-    assert result["reason"] == "reconfigure_successful"
-    updated = config_entry.subentries[subentry.subentry_id]
-    assert updated.data[CONF_TRACKED_ROUTES] == {
-        "960": "36 → Outbound",
-        "961": "36 → Inbound",
-    }
-    registry = er.async_get(hass)
-    for scope, destination in (
-        ("line_36", "Outbound"),
-        ("route_960", "Outbound"),
-        ("route_961", "Inbound"),
-    ):
-        for kind in ("next_arrival", "leave_by"):
-            entity_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{STOP.code}_{scope}_{kind}"
-            )
-            assert entity_id is not None
-            state = hass.states.get(entity_id)
-            assert state is not None
-            assert state.attributes["destination"] == destination
+    mock_index.async_routes_at_stop.side_effect = IsraelTransitError("locked")
+    offered, data = await _reconfigure(hass, config_entry, {CONF_SCAN_INTERVAL: 90})
+    assert offered == {"410-1": "410 - ביתר עילית"}
+    assert data[CONF_SCAN_INTERVAL] == 90
+    assert data[CONF_DIRECTIONS] == {"410-1": "410 - ביתר עילית"}
+    assert _sensor(hass, "direction_410-1") is not None
 
 
 async def test_reconfigure_can_clear_the_train_destination(

@@ -286,18 +286,62 @@ def test_a_rare_line_keeps_its_place_on_a_crowded_board():
     assert rows[-1] is rare
 
 
-def test_a_tracked_direction_keeps_its_place_on_a_crowded_board():
+def _directions():
+    """קו 410 בתחנה 63501: שתי חלופות לביתר עילית, ואחת לכפר עציון."""
+    return [
+        api.RouteInfo(int(ref), ref, "410", long_name, "אגד", "3")
+        for ref, long_name in (
+            ("28770", "כפר עציון<->עירייה-ביתר עילית-1#"),
+            ("43247", "כפר עציון<->עירייה-ביתר עילית-12"),
+            ("28771", "עירייה-ביתר עילית<->כפר עציון-2#"),
+        )
+    ]
+
+
+def test_every_alternative_of_a_direction_shares_it():
+    rows = merge.merge_board(
+        [live(line_ref="43247", line_name="410", departed=None)],
+        [
+            planned(line_ref=ref, line_name="410", when=NOW + timedelta(hours=hours))
+            for ref, hours in (("28770", 1), ("28771", 2), ("555", 3))
+        ],
+        [],
+        _directions(),
+        NOW,
+    )
+    assert {row.line_ref: row.direction for row in rows} == {
+        "43247": "410-1",
+        "28770": "410-1",
+        "28771": "410-2",
+        "555": None,
+    }
+
+
+def test_the_other_direction_keeps_its_place_on_a_crowded_board():
     busy = [
-        planned(line_ref="960", line_name="36", when=NOW + timedelta(minutes=i))
+        planned(line_ref="28770", line_name="410", when=NOW + timedelta(minutes=i))
         for i in range(50)
     ]
-    inbound = planned(line_ref="961", line_name="36", when=NOW + timedelta(hours=2))
-    rows = merge.merge_board(
-        [], [*busy, inbound], [], [], NOW, tracked_routes=frozenset({"961"})
-    )
+    back = planned(line_ref="28771", line_name="410", when=NOW + timedelta(hours=2))
+    rows = merge.merge_board([], [*busy, back], [], _directions(), NOW)
     assert len(rows) == merge.MAX_ARRIVALS
     assert rows[0] is busy[0]
-    assert rows[-1] is inbound
+    assert rows[-1] is back
+
+
+def test_a_line_comes_before_a_second_direction_when_places_run_out():
+    limit = merge.MAX_ARRIVALS
+    both = [
+        planned(line_ref=ref, line_name="410", when=NOW + timedelta(minutes=1))
+        for ref in ("28770", "28771")
+    ]
+    others = [
+        planned(line_ref=str(i), line_name=str(i), when=NOW + timedelta(minutes=2 + i))
+        for i in range(limit - 1)
+    ]
+    rows = merge.merge_board([], [*both, *others], [], _directions(), NOW)
+    assert len(rows) == limit
+    assert len({row.line_name for row in rows}) == limit
 
 
 def test_the_reserved_place_goes_to_a_trip_that_is_running():

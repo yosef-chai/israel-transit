@@ -36,6 +36,38 @@ export const UNKNOWN_COLORS = ["#0277bd", "#4fc3f7"];
 export const VEHICLE_COLORS = ["#c62828", "#ff6e6e"];
 export const MY_STOP_COLORS = ["#9c6200", "#ffb300"];
 
+/** המקום של הגעה ברשימת lines של הכרטיס, או -1. ערך הוא קו ("410") או כיוון ("410-1"). */
+export const lineIndex = (lines, arrival) =>
+  lines.findIndex(
+    (entry) => entry === String(arrival.line_name) || entry === arrival.direction,
+  );
+
+/**
+ * מה אפשר לבחור בעורך: ערך -> route. קו, ואם הוא עוצר בתחנה ביותר מכיוון אחד,
+ * גם כל כיוון שלו בנפרד. החלופה הראשית של כל כיוון ראשונה, ולכן היעד שלה מוצג.
+ */
+export const lineChoices = (routes) => {
+  const byLine = new Map();
+  for (const route of routes) {
+    const name = String(route.line_name);
+    if (!byLine.has(name)) byLine.set(name, { route, directions: new Map() });
+    const { directions } = byLine.get(name);
+    if (route.direction && !directions.has(route.direction)) {
+      directions.set(route.direction, route);
+    }
+  }
+  const choices = new Map();
+  for (const [name, { route, directions }] of byLine) {
+    const several = directions.size > 1;
+    choices.set(name, { route, line: name, whole: several });
+    if (!several) continue;
+    for (const [key, one] of directions) {
+      choices.set(key, { route: one, line: name, direction: key });
+    }
+  }
+  return choices;
+};
+
 const known = (routeType) => routeType != null && MODE_COLORS[routeType] != null;
 
 /** A mode's colour as a CSS variable, for badges. */

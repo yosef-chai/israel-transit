@@ -34,7 +34,6 @@ from .const import (
     CONF_RAIL_DESTINATION,
     CONF_SCAN_INTERVAL,
     CONF_STOP_CODE,
-    CONF_TRACKED_ROUTES,
     CONF_WALK_MINUTES,
     DEFAULT_SCAN_INTERVAL,
     DEPARTED_GRACE,
@@ -202,8 +201,6 @@ async def async_fetch_stop(
     clients: Clients,
     stop_code: int,
     rail_destination: str | None = None,
-    *,
-    tracked_routes: frozenset[str] = frozenset(),
 ) -> StopData:
     """Build one stop's arrival board.
 
@@ -258,14 +255,7 @@ async def async_fetch_stop(
 
     data = StopData(
         stop=stop,
-        arrivals=merge_board(
-            realtime,
-            scheduled,
-            rail,
-            routes,
-            dt_util.utcnow(),
-            tracked_routes=tracked_routes,
-        ),
+        arrivals=merge_board(realtime, scheduled, rail, routes, dt_util.utcnow()),
         routes=routes,
         has_realtime=source is not None,
         realtime_error=realtime_error,
@@ -399,12 +389,7 @@ class IsraelTransitCoordinator(DataUpdateCoordinator[StopData]):
         # curlbus call and nothing else over the network.
         try:
             data = await async_fetch_stop(
-                self.clients,
-                self.stop_code,
-                rail_destination=self.rail_destination,
-                tracked_routes=frozenset(
-                    self.subentry.data.get(CONF_TRACKED_ROUTES, {})
-                ),
+                self.clients, self.stop_code, rail_destination=self.rail_destination
             )
         except IsraelTransitError as err:
             self.update_interval = self.base_interval

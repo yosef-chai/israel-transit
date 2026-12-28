@@ -12,6 +12,7 @@ import {
   formatDelay,
   isDark,
   leaveMinutes,
+  lineIndex,
   minutesUntil,
   modeColor,
   modeLabel,
@@ -291,15 +292,14 @@ export class IsraelTransitCard extends LitElement {
     );
     const chosen = (config.lines || []).map(String);
     let rows = chosen.length
-      ? all.filter((arrival) => chosen.includes(String(arrival.line_name)))
+      ? all.filter((arrival) => lineIndex(chosen, arrival) >= 0)
       : all;
 
     // Sorting is stable and the backend sorts by time, so lines stay in the
     // order the user arranged them and each line stays in time order within it.
     if (config.order === "lines" && chosen.length) {
       rows = [...rows].sort(
-        (a, b) =>
-          chosen.indexOf(String(a.line_name)) - chosen.indexOf(String(b.line_name)),
+        (a, b) => lineIndex(chosen, a) - lineIndex(chosen, b),
       );
     }
 
@@ -661,7 +661,7 @@ export class IsraelTransitCard extends LitElement {
       (arrival) =>
         !arrival.cancelled &&
         !(Date.parse(arrival.eta) < cutoff) &&
-        (!chosen.length || chosen.includes(String(arrival.line_name))),
+        (!chosen.length || lineIndex(chosen, arrival) >= 0),
     );
   }
 

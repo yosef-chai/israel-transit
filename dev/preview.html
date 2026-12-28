@@ -149,6 +149,10 @@
         <israel-transit-card id="walk"></israel-transit-card>
       </div>
       <div class="col">
+        <h3>One direction of a line that stops both ways (63501)</h3>
+        <israel-transit-card id="direction"></israel-transit-card>
+      </div>
+      <div class="col">
         <h3>Line detail: map, legend, timeline</h3>
         <div id="route-host" class="pinned"></div>
       </div>
@@ -270,6 +274,29 @@
             { line_name: "2", destination: "פתח תקווה_קרית אריה", operator: "תבל", route_type: "0", has_realtime: false, line_ref: "34445" },
           ],
         },
+      };
+      // קו 410 עוצר כאן בשני הכיוונים, ולכיוון אחד שתי חלופות.
+      FIXTURES[63501] = {
+        ...FIXTURES[21023],
+        stop: { code: 63501, name: "מגיני הגוש/השיירות", city: "אלון שבות", lat: 31.65, lon: 35.13 },
+        arrivals: [
+          ["410", "28771", "410-2", "כפר עציון מרכז", 4],
+          ["410", "43247", "410-1", "ביתר עילית גבעה א", 9],
+          ["362", "27381", "362-2", "ירושלים בנייני האומה", 14],
+          ["410", "28770", "410-1", "ביתר עילית גבעה א", 38],
+        ].map(([line_name, line_ref, direction, destination, minutes]) => ({
+          line_name, line_ref, direction, destination, operator: "אגד",
+          route_type: "3", is_realtime: false, eta: iso(minutes),
+        })),
+        routes: [
+          ["362", "27381", "362-2", "ירושלים בנייני האומה"],
+          ["410", "28770", "410-1", "ביתר עילית גבעה א"],
+          ["410", "28771", "410-2", "כפר עציון מרכז"],
+          ["410", "43247", "410-1", "ביתר עילית גבעה א"],
+        ].map(([line_name, line_ref, direction, destination]) => ({
+          line_name, line_ref, direction, destination, operator: "אגד",
+          route_type: "3", has_realtime: true,
+        })),
       };
       // זמן אמת נפל בתחנת אוטובוס: לוח הזמנים מוצג עם באנר.
       FIXTURES[20092] = {
@@ -413,6 +440,7 @@
       };
 
       mount("bus", { stop_code: 21023 });
+      mount("direction", { stop_code: 63501, lines: ["410-1"] });
       mount("tram", { stop_code: 6185, max_arrivals: 4 });
       mount("broken", { stop_code: 35962 });
       mount("rt-down", { stop_code: 20092 });

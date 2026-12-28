@@ -4,7 +4,7 @@ import { DEFAULTS } from "./card.js";
 import { ICONS, icon } from "./icons.js";
 import { languageOf, localize } from "./localize.js";
 import { sharedStyles } from "./styles.js";
-import { DOMAIN, fireEvent, modeColor } from "./util.js";
+import { DOMAIN, fireEvent, lineChoices, modeColor } from "./util.js";
 
 const SEARCH_DEBOUNCE_MS = 300;
 
@@ -701,16 +701,6 @@ export class IsraelTransitCardEditor extends LitElement {
 
   // -- choosing and ordering lines -------------------------------------------
 
-  /** One entry per line number at the stop; a line has a route per direction. */
-  get _routesByLine() {
-    const byLine = new Map();
-    for (const route of this._routes) {
-      const name = String(route.line_name);
-      if (!byLine.has(name)) byLine.set(name, route);
-    }
-    return byLine;
-  }
-
   get _lines() {
     return (this._config?.lines || []).map(String);
   }
@@ -733,8 +723,13 @@ export class IsraelTransitCardEditor extends LitElement {
     this._setLines(this._lines.filter((_, position) => position !== index));
   }
 
-  _addLine(name) {
-    this._setLines([...this._lines, name]);
+  /** הוספת קו שלם מחליפה את הכיוונים שלו שכבר ברשימה: הוא כולל אותם. */
+  _addLine(name, choices) {
+    const kept = this._lines.filter((entry) => {
+      const choice = choices.get(entry);
+      return !(choice?.direction && choice.line === name);
+    });
+    this._setLines([...kept, name]);
   }
 
   // -- the rest of the options ----------------------------------------------
@@ -1047,9 +1042,12 @@ export class IsraelTransitCardEditor extends LitElement {
   }
 
   _renderLines() {
-    const byLine = this._routesByLine;
+    const choices = lineChoices(this._routes);
     const chosen = this._lines;
-    const rest = [...byLine.keys()].filter((name) => !chosen.includes(name));
+    // כיוון של קו שכבר נבחר כולו לא מוצע: הוא כבר מוצג.
+    const rest = [...choices].filter(
+      ([name, { line }]) => !chosen.includes(name) && !chosen.includes(line),
+    );
 
     return html`
       <div class="section" role="group" aria-labelledby="it-lines-title">
@@ -1057,15 +1055,15 @@ export class IsraelTransitCardEditor extends LitElement {
         ${chosen.length
           ? html`<ul class="lines">
               ${chosen.map((name, index) =>
-                this._renderChosenLine(name, index, chosen.length, byLine.get(name)),
+                this._renderChosenLine(name, index, chosen.length, choices.get(name)),
               )}
             </ul>`
           : html`<span class="hint alone">${this._t("editorLinesHelp")}</span>`}
         ${rest.length
           ? html`<div class="chips">
-              ${rest.map((name) => this._renderAddChip(name, byLine.get(name)))}
+              ${rest.map(([name, choice]) => this._renderAddChip(name, choice, choices))}
             </div>`
-          : byLine.size
+          : choices.size
             ? html`<span class="hint alone">${this._t("editorAllShown")}</span>`
             : nothing}
       </div>
@@ -1079,12 +1077,16 @@ export class IsraelTransitCardEditor extends LitElement {
    * reader and with a thumb, and they need no sortable library that a custom
    * card cannot rely on being loaded.
    */
-  _renderChosenLine(name, index, total, route) {
-    const sub = [route?.destination, route?.operator].filter(Boolean).join(" · ");
+  _renderChosenLine(entry, index, total, choice) {
+    const route = choice?.route;
+    const line = choice?.line ?? entry;
+    const towards = choice?.whole ? this._t("editorAllDirections") : route?.destination;
+    const sub = [towards, route?.operator].filter(Boolean).join(" · ");
+    const name = this._choiceName(entry, choice);
     return html`
       <li class="line">
         <div class="badge" style=${`--it-badge-color:${modeColor(route?.route_type)}`}>
-          ${name}
+          ${line}
         </div>
         <div class="line-body">
           <div class="secondary">${sub}</div>
@@ -1121,17 +1123,27 @@ export class IsraelTransitCardEditor extends LitElement {
     `;
   }
 
-  _renderAddChip(name, route) {
+  /** "410 - ביתר עילית" לכיוון, ומספר הקו לבדו לקו שלם. */
+  _choiceName(entry, choice) {
+    return choice?.direction
+      ? [choice.line, choice.route.destination || entry].join(" - ")
+      : entry;
+  }
+
+  _renderAddChip(entry, choice, choices) {
+    const name = this._choiceName(entry, choice);
     return html`
       <button
         class="chip"
-        style=${`--it-badge-color:${modeColor(route?.route_type)}`}
+        style=${`--it-badge-color:${modeColor(choice.route.route_type)}`}
         aria-label=${`${this._t("editorAddLine")}: ${name}`}
         title=${`${this._t("editorAddLine")}: ${name}`}
-        @click=${() => this._addLine(name)}
+        @click=${() => this._addLine(entry, choices)}
       >
         ${icon(ICONS.plus, { size: 18 })}
-        <span class="line-name">${name}</span>
+        ${choice.direction
+          ? html`<span><span class="line-name">${choice.line}</span> - ${choice.route.destination || entry}</span>`
+          : html`<span class="line-name">${entry}</span>`}
       </button>
     `;
   }

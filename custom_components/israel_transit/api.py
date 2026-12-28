@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -48,6 +49,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Transit data is Israel-local regardless of how the Home Assistant host is set.
 ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
+
+# משרד התחבורה מסיים את route_long_name בכיוון ובחלופה ("...-1#", "...-12"),
+# ולכל צירוף route_id משלו. לרכבת אין סיומת כזו.
+_DIRECTION_RE: Final = re.compile(r"-([1-9])([^-]*)$")
 
 _LANG_KEYS = {"he": "HE", "iw": "HE", "en": "EN", "ar": "AR"}
 
@@ -206,11 +211,14 @@ class Arrival:
     trip_idx: int | None = None
     stop_seq: int | None = None
     journey_ref: int | None = None
+    # RouteInfo.direction של הקו, או None כשהקו לא מוכר בתחנה וברכבת.
+    direction: str | None = None
 
     def as_dict(self, lang: str = "he", now: datetime | None = None) -> dict[str, Any]:
         return {
             "line_name": self.line_name,
             "line_ref": self.line_ref,
+            "direction": self.direction,
             "eta": self.eta.isoformat(),
             "minutes": minutes_until(self.eta, now),
             "is_realtime": self.is_realtime,
@@ -267,10 +275,29 @@ class RouteInfo:
             parts.pop()  # city qualifier
         return "-".join(parts) or tail
 
+    @property
+    def direction(self) -> str | None:
+        """הקו והכיוון, למשל "410-1", זהה לכל החלופות של אותו כיוון.
+
+        ל-route_id יש גם חלופה, ולכן כיוון אחד מתפרס לעיתים על כמה מזהים, ומי
+        שעוקב אחרי אחד מהם מפספס את הנסיעות של האחרים.
+        """
+        # ponytail: שני קווים שונים עם אותו מספר, תחנה וכיוון מתאחדים (27 מתוך
+        # 193 אלף), כמו שכבר קורה בחיישן של קו. הפרדה דורשת מק"ט באינדקס.
+        match = _DIRECTION_RE.search(self.long_name)
+        return f"{self.short_name or self.line_ref}-{match[1]}" if match else None
+
+    @property
+    def alternative(self) -> str:
+        """החלופה בתוך הכיוון. הראשית היא "#" או "0", ושתיהן ראשונות במיון."""
+        match = _DIRECTION_RE.search(self.long_name)
+        return match[2] if match else ""
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "route_id": self.route_id,
             "line_ref": self.line_ref,
+            "direction": self.direction,
             "line_name": self.short_name or self.line_ref,
             "long_name": self.long_name,
             "destination": self.destination,
@@ -278,6 +305,26 @@ class RouteInfo:
             "route_type": self.route_type,
             "has_realtime": self.route_type in REALTIME_ROUTE_TYPES,
         }
+
+
+def direction_labels(routes: list[RouteInfo]) -> dict[str, str]:
+    """כל הכיוונים בתחנה, ולכל אחד שם: "410 - ביתר עילית גבעה א".
+
+    היעד הוא של החלופה הראשית. כששני כיוונים של קו מציגים אותו יעד (קו מעגלי),
+    מזהה הכיוון מתווסף כדי שאפשר יהיה להבדיל ביניהם.
+    """
+    labels: dict[str, str] = {}
+    for route in sorted(routes, key=lambda r: r.alternative):
+        if (key := route.direction) is not None:
+            line = route.short_name or route.line_ref
+            labels.setdefault(key, f"{line} - {route.destination or key}")
+    names = list(labels.values())
+    return {
+        key: f"{label} ({key})" if names.count(label) > 1 else label
+        for key, label in sorted(
+            labels.items(), key=lambda item: (line_sort_key(item[0]), item[0])
+        )
+    }
 
 
 @dataclass(slots=True)

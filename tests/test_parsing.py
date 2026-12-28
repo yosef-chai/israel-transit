@@ -624,3 +624,45 @@ def test_a_garbled_delay_is_treated_as_unknown():
     assert train.is_realtime is False
     assert train.train_number == "6702"
     assert train.scheduled == train.eta
+
+
+# --- directions -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("long_name", "direction", "alternative"),
+    [
+        ("גבעות-אלון שבות<->בנייני האומה-ירושלים-2#", "1-2", "#"),
+        ("כפר עציון<->עירייה-ביתר עילית-12", "1-1", "2"),
+        ("א<->ב-תל אביב יפו-3א", "1-3", "א"),
+        ("א<->ב-תל אביב יפו-10", "1-1", "0"),
+        # לרכבת אין כיוון וחלופה בשם.
+        ("נהריה-נהריה<->מודיעין מרכז-מודיעין מכבים רעות", None, ""),
+        ("", None, ""),
+    ],
+)
+def test_the_direction_and_alternative_come_from_the_long_name(
+    long_name, direction, alternative
+):
+    route = _route(long_name)
+    assert (route.direction, route.alternative) == (direction, alternative)
+
+
+def _named(line: str, suffix: str, headsign: str) -> api.RouteInfo:
+    return api.RouteInfo(1, "1", line, f"א<->ב-{suffix}", "אגד", "3", headsign)
+
+
+def test_a_direction_is_named_after_its_main_alternative():
+    assert api.direction_labels(
+        [
+            _named("70", "13", "זכרון יעקב גבעת עדן"),
+            _named("70", "10", "זכרון יעקב מרכז"),
+            _named("5", "2#", "כפר עציון"),
+        ]
+    ) == {"5-2": "5 - כפר עציון", "70-1": "70 - זכרון יעקב מרכז"}
+
+
+def test_two_directions_with_one_destination_can_be_told_apart():
+    assert api.direction_labels(
+        [_named("7", "1#", "מרכז"), _named("7", "2#", "מרכז")]
+    ) == {"7-1": "7 - מרכז (7-1)", "7-2": "7 - מרכז (7-2)"}

@@ -1795,7 +1795,8 @@ def routes_at_stop(connection: sqlite3.Connection, code: int) -> list[RouteInfo]
     ).fetchall()
     return sorted(
         (route_of(row) for row in rows),
-        key=lambda route: line_sort_key(route.short_name),
+        # החלופה הראשית של כל כיוון ראשונה, והיעד שלה מייצג אותו בעורך הכרטיס.
+        key=lambda route: (line_sort_key(route.short_name), route.alternative),
     )
 
 

@@ -7,6 +7,8 @@ import {
   errorMessage,
   formatDelay,
   leaveMinutes,
+  lineChoices,
+  lineIndex,
   minutesUntil,
   whenPhrase,
 } from "../../src/util.js";
@@ -66,4 +68,31 @@ test("לוח זמנים בבנייה הוא הודעה משלו, לא תחנה �
     errorMessage(hass, { code: "index_building" }),
     errorMessage(hass, { code: "unknown_stop" }),
   );
+});
+
+test("lines בכרטיס: קו שלם או כיוון אחד שלו", () => {
+  const there = { line_name: "410", direction: "410-1" };
+  const back = { line_name: "410", direction: "410-2" };
+  const train = { line_name: "1", direction: null };
+  assert.equal(lineIndex(["36", "410"], there), 1);
+  assert.equal(lineIndex(["410-1"], there), 0);
+  assert.equal(lineIndex(["410-1"], back), -1);
+  assert.equal(lineIndex(["1"], train), 0);
+  assert.equal(lineIndex(["null"], train), -1);
+});
+
+test("כיוונים מוצעים רק לקו שעוצר בתחנה ביותר מכיוון אחד", () => {
+  const routes = [
+    { line_name: "36", direction: "36-1", destination: "אור יהודה" },
+    { line_name: "36", direction: "36-1", destination: "אחר" },
+    { line_name: "410", direction: "410-1", destination: "ביתר עילית" },
+    { line_name: "410", direction: "410-1", destination: "חלופה" },
+    { line_name: "410", direction: "410-2", destination: "כפר עציון" },
+    { line_name: "1", direction: null, destination: "נהריה" },
+  ];
+  const choices = lineChoices(routes);
+  assert.deepEqual([...choices.keys()], ["36", "410", "410-1", "410-2", "1"]);
+  assert.equal(choices.get("410").whole, true);
+  assert.equal(choices.get("36").whole, false);
+  assert.equal(choices.get("410-1").route.destination, "ביתר עילית");
 });
