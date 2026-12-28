@@ -60,6 +60,13 @@ jobs:
           python-version: "3.14"
           cache: pip
       - run: pip install ${{ matrix.harness }}
+      # pip לא מכיר את הגרסאות ש-HA נועל, ומתקין תלויות עקיפות חדשות מדי
+      # ששוברות את חבילת הבדיקות (habluetooth 10). ההתקנה השנייה מיישרת אותן
+      # לקובץ האילוצים שמגיע עם גרסת ה-HA שהותקנה.
+      - name: Align dependencies with Home Assistant's constraints
+        run: |
+          CONSTRAINTS=$(python -c "import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name('package_constraints.txt'))")
+          pip install ${{ matrix.harness }} -c "$CONSTRAINTS"
       # python -m puts the repository on sys.path, where -p finds win_posix_shim
       - run: python -m pytest -c pytest-ha.ini -q --cov=custom_components.israel_transit --cov-report=term-missing
 

@@ -16,8 +16,23 @@ jobs:
   hacs:
     name: HACS
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: hacs/action@main
+      # הבדיקה מורידה את hacs.json מ-raw.githubusercontent.com, ומדווחת על כל כשל
+      # רשת כעל קובץ לא תקין (hacs/integration#5741). כשל חולף עובר בניסיון
+      # השני, ובעיה אמיתית נכשלת גם בו ומפילה את הבדיקה.
+      - name: HACS validation
+        id: hacs
+        continue-on-error: true
+        uses: hacs/action@main
+        with:
+          category: integration
+      - name: Wait before the second attempt
+        if: steps.hacs.outcome == 'failure'
+        run: sleep 60
+      - name: HACS validation, second attempt
+        if: steps.hacs.outcome == 'failure'
+        uses: hacs/action@main
         with:
           category: integration
 
