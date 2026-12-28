@@ -40,6 +40,18 @@ from .coordinator import IsraelTransitConfigEntry, IsraelTransitCoordinator, Sto
 # nothing to rate-limit here.
 PARALLEL_UPDATES = 0
 
+_ARRIVAL_ATTRIBUTES = (
+    "line",
+    "destination",
+    "operator",
+    "is_realtime",
+    "estimated",
+    "platform",
+    "delay_minutes",
+    "scheduled",
+    "train_number",
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -163,13 +175,6 @@ class IsraelTransitEntity(CoordinatorEntity[IsraelTransitCoordinator], SensorEnt
     def _language(self) -> str:
         return self.hass.config.language if self.hass else "he"
 
-    @property
-    def icon(self) -> str | None:
-        arrival = self._next
-        if arrival and arrival.route_type in ROUTE_TYPE_ICONS:
-            return ROUTE_TYPE_ICONS[arrival.route_type]
-        return "mdi:bus-clock"
-
 
 class NextArrivalSensor(IsraelTransitEntity):
     """When the next vehicle arrives."""
@@ -178,25 +183,30 @@ class NextArrivalSensor(IsraelTransitEntity):
     _attr_device_class = SensorDeviceClass.TIMESTAMP
 
     @property
+    def icon(self) -> str | None:
+        """סוג הרכב שמגיע. None משאיר את הסמל ל-icons.json."""
+        arrival = self._next
+        return ROUTE_TYPE_ICONS.get(arrival.route_type or "") if arrival else None
+
+    @property
     def native_value(self) -> datetime | None:
         arrival = self._next
         return arrival.eta if arrival else None
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
+        # המפתחות קבועים, וערך שאין כרגע הוא None: כך תבנית מבדילה בין מאפיין
+        # שאין לחיישן לבין מאפיין שאין לו ערך עכשיו.
         arrival = self._next
-        if arrival is None:
+        attributes: dict[str, object] = dict.fromkeys(_ARRIVAL_ATTRIBUTES)
+        if not self._line and self._direction is None:
             data: StopData | None = self.coordinator.data
             # לילה, שבת או חג: מה שאפשר לומר הוא מתי השירות חוזר.
-            if (
-                data is not None
-                and data.next_service
-                and not self._line
-                and self._direction is None
-            ):
-                return {"next_service": data.next_service.eta}
-            return {}
-        return {
+            waiting = data.next_service if data is not None and not arrival else None
+            attributes["next_service"] = waiting.eta if waiting else None
+        if arrival is None:
+            return attributes
+        return attributes | {
             "line": arrival.line_name,
             "destination": localized(arrival.destination, self._language) or None,
             "operator": localized(arrival.operator, self._language) or None,
@@ -232,14 +242,17 @@ class LeaveBySensor(IsraelTransitEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        if (target := self._target) is None:
-            return {"walk_minutes": self.coordinator.walk_minutes}
-        arrival = target[0]
+        target = self._target
+        arrival = target[0] if target else None
         return {
-            "line": arrival.line_name,
-            "destination": localized(arrival.destination, self._language) or None,
-            "arrival": arrival.eta,
-            "is_realtime": arrival.is_realtime,
+            "line": arrival.line_name if arrival else None,
+            "destination": (
+                localized(arrival.destination, self._language) or None
+                if arrival
+                else None
+            ),
+            "arrival": arrival.eta if arrival else None,
+            "is_realtime": arrival.is_realtime if arrival else None,
             "walk_minutes": self.coordinator.walk_minutes,
         }
 

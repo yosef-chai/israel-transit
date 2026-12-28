@@ -23,6 +23,10 @@
           "data": {
             "nearby": "Stops near your home",
             "query": "Search"
+          },
+          "data_description": {
+            "nearby": "The closest stops, nearest first.",
+            "query": "A stop name, city, street or stop code."
           }
         },
         "wait_index": {
@@ -32,6 +36,9 @@
           "title": "Choose a stop",
           "data": {
             "stop_code": "Stop"
+          },
+          "data_description": {
+            "stop_code": "The number in parentheses is the code printed on the stop sign."
           }
         },
         "settings": {
@@ -45,6 +52,8 @@
             "rail_destination": "Train destination"
           },
           "data_description": {
+            "directions": "Each direction gets its own next arrival sensor. Useful at a stop where the same line stops both ways.",
+            "lines": "Each line gets one next arrival sensor, whichever way it is heading.",
             "scan_interval": "How often to refresh. Real-time data comes from a free community service, so please keep this at 60 seconds or more. When nothing is due for a while, at night or on Shabbat, it refreshes less often by itself.",
             "walk_minutes": "Minutes from your door to the stop. Adds a \"Leave by\" sensor and lets the \"Time to leave\" trigger and the card tell you when to head out. 0 turns it off.",
             "rail_destination": "Only for railway stations. Israel Railways reports departure delays per route, so a destination is needed to show live train times instead of the timetable."
@@ -61,6 +70,8 @@
             "rail_destination": "Train destination"
           },
           "data_description": {
+            "directions": "Each direction gets its own next arrival sensor. Useful at a stop where the same line stops both ways.",
+            "lines": "Each line gets one next arrival sensor, whichever way it is heading.",
             "scan_interval": "How often to refresh. Real-time data comes from a free community service, so please keep this at 60 seconds or more. When nothing is due for a while, at night or on Shabbat, it refreshes less often by itself.",
             "walk_minutes": "Minutes from your door to the stop. Adds a \"Leave by\" sensor and lets the \"Time to leave\" trigger and the card tell you when to head out. 0 turns it off.",
             "rail_destination": "Only for railway stations. Israel Railways reports departure delays per route, so a destination is needed to show live train times instead of the timetable."

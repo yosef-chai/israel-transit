@@ -112,6 +112,47 @@ async def test_an_empty_board_polls_less_and_says_when_service_resumes(
     assert coordinator.data.next_service is None
 
 
+async def test_attributes_stay_when_nothing_is_due(
+    hass: HomeAssistant, walk_entry: MockConfigEntry, mock_curlbus: AsyncMock
+) -> None:
+    """מאפיין בלי ערך הוא None, ולא נעלם. next_service הוא של התחנה כולה בלבד."""
+    coordinator = next(iter(walk_entry.runtime_data.values()))
+    registry = er.async_get(hass)
+
+    def attributes() -> dict[str, dict[str, Any]]:
+        found = {}
+        for suffix in (
+            "next_arrival",
+            "line_36_next_arrival",
+            "leave_by",
+            "line_36_leave_by",
+        ):
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{STOP.code}_{suffix}"
+            )
+            assert entity_id is not None
+            state = hass.states.get(entity_id)
+            assert state is not None
+            found[suffix] = dict(state.attributes)
+        return found
+
+    empty = attributes()
+    mock_curlbus.arrivals.return_value = (STOP, [bus(at(20))])
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+    due = attributes()
+
+    for suffix, values in due.items():
+        # הסמל בא מסוג הרכב, ובלי נסיעה הוא נשאר ל-icons.json.
+        assert set(values) - {"icon"} == set(empty[suffix]) - {"icon"}
+        assert empty[suffix]["line"] is None
+        assert values["line"] == "36"
+        assert ("next_service" in values) is (suffix == "next_arrival")
+    assert due["next_arrival"]["icon"] == "mdi:bus"
+    assert "icon" not in empty["next_arrival"]
+    assert "icon" not in due["leave_by"]
+
+
 # --- walking time -----------------------------------------------------------
 
 
