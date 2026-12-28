@@ -1,10 +1,16 @@
 {
   "domain": "israel_transit",
   "name": "Israel Transit",
+  "categories": [
+    "vehicles_transport.public_transport"
+  ],
   "codeowners": [
     "@yosef-chai"
   ],
   "config_flow": true,
+  "connectivity": [
+    "cloud"
+  ],
   "dependencies": [
     "http",
     "lovelace",
