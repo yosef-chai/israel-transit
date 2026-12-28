@@ -29,6 +29,7 @@ from .api import Arrival, localized
 from .const import (
     ATTRIBUTION,
     CONF_LINES,
+    CONF_TRACKED_ROUTES,
     DOMAIN,
     LEAVE_GRACE,
     ROUTE_TYPE_ICONS,
@@ -55,10 +56,19 @@ async def async_setup_entry(
             None,
             *coordinator.subentry.data.get(CONF_LINES, []),
         ]
+        routes: dict[str, str] = coordinator.subentry.data.get(CONF_TRACKED_ROUTES, {})
         entities: list[SensorEntity] = [ArrivalCountSensor(coordinator)]
         entities.extend(NextArrivalSensor(coordinator, line) for line in lines)
+        entities.extend(
+            NextArrivalSensor(coordinator, route_ref=ref, route_label=label)
+            for ref, label in routes.items()
+        )
         if coordinator.walk_minutes:
             entities.extend(LeaveBySensor(coordinator, line) for line in lines)
+            entities.extend(
+                LeaveBySensor(coordinator, route_ref=ref, route_label=label)
+                for ref, label in routes.items()
+            )
 
         _async_prune(registry, entry, subentry_id, {e.unique_id for e in entities})
         # The entities, and the device they create, belong to the stop the
@@ -94,18 +104,29 @@ class IsraelTransitEntity(CoordinatorEntity[IsraelTransitCoordinator], SensorEnt
     _attr_attribution = ATTRIBUTION
 
     def __init__(
-        self, coordinator: IsraelTransitCoordinator, line: str | None = None
+        self,
+        coordinator: IsraelTransitCoordinator,
+        line: str | None = None,
+        *,
+        route_ref: str | None = None,
+        route_label: str = "",
     ) -> None:
         super().__init__(coordinator)
         self._line = line
-        stop_code = coordinator.stop_code
-        suffix = f"_line_{line}" if line else ""
-        self._attr_unique_id = f"{stop_code}{suffix}_{self.entity_suffix}"
-        if line:
+        self._route_ref = route_ref
+        suffix = ""
+        if route_ref is not None:
+            suffix = f"_route_{route_ref}"
+            self._attr_translation_key = f"route_{self.entity_suffix}"
+            self._attr_translation_placeholders = {"route": route_label}
+        elif line:
+            suffix = f"_line_{line}"
             self._attr_translation_key = f"line_{self.entity_suffix}"
             self._attr_translation_placeholders = {"line": line}
         else:
             self._attr_translation_key = self.entity_suffix
+        stop_code = coordinator.stop_code
+        self._attr_unique_id = f"{stop_code}{suffix}_{self.entity_suffix}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, str(stop_code))},
             entry_type=DeviceEntryType.SERVICE,
@@ -125,7 +146,12 @@ class IsraelTransitEntity(CoordinatorEntity[IsraelTransitCoordinator], SensorEnt
         data: StopData | None = self.coordinator.data
         if data is None:
             return []
-        rows = data.for_line(self._line) if self._line else data.upcoming()
+        if self._route_ref is not None:
+            rows = [a for a in data.upcoming() if a.line_ref == self._route_ref]
+        elif self._line:
+            rows = data.for_line(self._line)
+        else:
+            rows = data.upcoming()
         # נסיעה מבוטלת נשארת בלוח כדי שהכרטיס יראה אותה, אבל היא לא "ההגעה הבאה".
         return [a for a in rows if not a.cancelled]
 
@@ -162,7 +188,12 @@ class NextArrivalSensor(IsraelTransitEntity):
         if arrival is None:
             data: StopData | None = self.coordinator.data
             # לילה, שבת או חג: מה שאפשר לומר הוא מתי השירות חוזר.
-            if data is not None and data.next_service and not self._line:
+            if (
+                data is not None
+                and data.next_service
+                and not self._line
+                and self._route_ref is None
+            ):
                 return {"next_service": data.next_service.eta}
             return {}
         return {

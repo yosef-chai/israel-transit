@@ -286,6 +286,20 @@ def test_a_rare_line_keeps_its_place_on_a_crowded_board():
     assert rows[-1] is rare
 
 
+def test_a_tracked_direction_keeps_its_place_on_a_crowded_board():
+    busy = [
+        planned(line_ref="960", line_name="36", when=NOW + timedelta(minutes=i))
+        for i in range(50)
+    ]
+    inbound = planned(line_ref="961", line_name="36", when=NOW + timedelta(hours=2))
+    rows = merge.merge_board(
+        [], [*busy, inbound], [], [], NOW, tracked_routes=frozenset({"961"})
+    )
+    assert len(rows) == merge.MAX_ARRIVALS
+    assert rows[0] is busy[0]
+    assert rows[-1] is inbound
+
+
 def test_the_reserved_place_goes_to_a_trip_that_is_running():
     busy = [
         planned(line_ref="1", line_name="1", when=NOW + timedelta(minutes=i))

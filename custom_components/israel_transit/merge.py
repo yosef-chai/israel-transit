@@ -23,12 +23,14 @@ from .const import (
 )
 
 
-def merge_board(
+def merge_board(  # noqa: PLR0913
     live: list[Arrival],
     scheduled: list[Arrival],
     rail: list[Arrival],
     routes: list[RouteInfo],
     now: datetime,
+    *,
+    tracked_routes: frozenset[str] = frozenset(),
 ) -> list[Arrival]:
     """לוח אחד: שורות חיות, נסיעות מלוח הזמנים ש-SIRI לא מציג, והעשרה מהרכבת.
 
@@ -61,7 +63,7 @@ def merge_board(
     )
     _apply_rail(board, rail)
     board.sort(key=lambda a: (a.eta, line_sort_key(a.line_name)))
-    return _capped(board)
+    return _capped(board, tracked_routes)
 
 
 def _enrich(arrivals: list[Arrival], routes: list[RouteInfo]) -> None:
@@ -220,7 +222,7 @@ def _apply_rail(board: list[Arrival], rail: list[Arrival]) -> None:
             target.is_realtime = True
 
 
-def _capped(board: list[Arrival]) -> list[Arrival]:
+def _capped(board: list[Arrival], tracked_routes: frozenset[str]) -> list[Arrival]:
     """עד MAX_ARRIVALS שורות, כשכל קו שומר את ההגעה הבאה שלו שאינה מבוטלת.
 
     בלי זה, בתחנה עמוסה קו נדיר היה נדחק מהלוח, ואיתו החיישן שעוקב אחריו.
@@ -228,12 +230,24 @@ def _capped(board: list[Arrival]) -> list[Arrival]:
     if len(board) <= MAX_ARRIVALS:
         return board
     keep: list[int] = []
+    route_slots: list[int] = []
     lines: set[str] = set()
+    pending_routes = set(tracked_routes)
     for index, arrival in enumerate(board):
-        if not arrival.cancelled and arrival.line_name not in lines:
+        if arrival.cancelled:
+            continue
+        ref = arrival.line_ref
+        first_on_route = ref in pending_routes
+        if ref is not None:
+            pending_routes.discard(ref)
+        if arrival.line_name not in lines:
             lines.add(arrival.line_name)
             keep.append(index)
-    keep = keep[:MAX_ARRIVALS]
+        elif first_on_route:
+            route_slots.append(index)
+    # Keep the first arrival for each line, then reserve any additional
+    # directions with dedicated sensors before filling the rest by ETA.
+    keep = (keep + route_slots)[:MAX_ARRIVALS]
     reserved = set(keep)
     for index in range(len(board)):
         if len(keep) >= MAX_ARRIVALS:

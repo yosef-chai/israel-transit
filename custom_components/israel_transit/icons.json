@@ -7,6 +7,12 @@
       "arrivals": {
         "default": "mdi:format-list-numbered"
       },
+      "route_next_arrival": {
+        "default": "mdi:bus-clock"
+      },
+      "route_leave_by": {
+        "default": "mdi:walk"
+      },
       "line_next_arrival": {
         "default": "mdi:bus-clock"
       },
